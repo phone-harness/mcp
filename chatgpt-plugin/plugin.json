@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "phone-harness",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Connect ChatGPT to a cloud phone on your Phone Harness account: a real iPhone or an Android emulator.",
   "author": {
     "name": "Phone Harness",
@@ -96,10 +96,10 @@
           ]
         },
         "commerce": false,
-        "commerce_description": "The plugin drives phones that are already on the user's Phone Harness account. It does not sell products, show plans, or start a purchase."
+        "commerce_description": "The plugin only operates phones already available on the user's signed-in Phone Harness account."
       },
       "publication": {
-        "release_notes": "Initial release: list, start and stop cloud phones, read the screen, tap, type, swipe, and open apps and links."
+        "release_notes": "Clarifies account availability and messages for phones already available on the signed-in account."
       }
     }
   }

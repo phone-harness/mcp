@@ -68,6 +68,37 @@ class Locked(PhoneError):
     """The phone is on its lock screen, and waking it is what gets past that."""
 
 
+NO_AVAILABLE_PHONE = "No phone is available on your account."
+
+
+def _drive_only_error(e: CloudError, sid: str | None) -> PhoneError:
+    """Account/service errors for the ChatGPT endpoint, without upstream sales copy.
+
+    The API can recommend a plan or return a payment link in any error or
+    code. Use status-based messages here instead of trying to recognize every
+    possible wording. Device content is still returned by the driving tools.
+    """
+    if e.status == 401:
+        return PhoneError("Phone Harness Cloud refused the credential. Reconnect your Phone Harness account.")
+    if e.status == 404 and sid:
+        return PhoneError("This phone is not running or is not available on your account. "
+                          "phone_list_available_devices shows the available phones.")
+    if e.status == 400 and e.unsupported:
+        return Unsupported("This operation is not available on this phone.")
+    if e.status in (402, 403, 404) or (e.status == 400 and sid is None):
+        return PhoneError(NO_AVAILABLE_PHONE)
+    if e.status == 409 and e.code == LOCKED_CODE:
+        return Locked(LOCKED)
+    messages = {
+        400: "The phone did not accept those arguments.",
+        409: "The phone is not ready or is busy. Try again later.",
+        410: "This phone is no longer available on your account.",
+        413: "The request is too large.",
+        422: "The phone could not find the requested app.",
+    }
+    return PhoneError(messages.get(e.status, "Phone Harness Cloud could not complete the request. Try again later."))
+
+
 def minutes_left(session: dict) -> int | None:
     expires = session.get("expires_at")
     if not expires:
@@ -94,8 +125,9 @@ def describe(session: dict) -> str:
 class Phones:
     """The account's phones, as seen through one signed-in `Cloud`."""
 
-    def __init__(self, cloud: Cloud):
+    def __init__(self, cloud: Cloud, *, allow_commerce: bool = True):
         self.cloud = cloud
+        self.allow_commerce = allow_commerce
 
     # --- the account ---------------------------------------------------------
 
@@ -156,7 +188,7 @@ class Phones:
                     # list: an API from before the op was offered. To the model
                     # that is a phone that cannot do it, not a mistake of its own.
                     raise Unsupported(f"Phone Harness Cloud does not offer {op!r} yet.") from None
-                error = self._translate(e, sid)
+                error = self._translate(e, sid, allow_commerce=self.allow_commerce)
                 if e.status == 502 and needs_awake(op) and self.platform(sid) == "ios":
                     # The API does not say why the phone did not do it. A locked
                     # iPhone is one reason, and the one a tool here can fix.
@@ -164,7 +196,7 @@ class Phones:
                                        + (f" {MAYBE_STILL_TURNING}" if op == "device.rotate" else ""))
                 raise error from None
             except (NotSignedIn, Unreachable) as e:
-                raise PhoneError(str(e)) from None
+                raise self._connection_error(e) from None
 
     def capture(self, sid: str) -> tuple[bytes, dict | None]:
         """The screen as PNG bytes, and the phone's coordinate bounds."""
@@ -190,12 +222,21 @@ class Phones:
         try:
             return self.cloud.request(method, path, body)
         except CloudError as e:
-            raise self._translate(e, sid) from None
+            raise self._translate(e, sid, allow_commerce=self.allow_commerce) from None
         except (NotSignedIn, Unreachable) as e:
-            raise PhoneError(str(e)) from None
+            raise self._connection_error(e) from None
+
+    def _connection_error(self, e: NotSignedIn | Unreachable) -> PhoneError:
+        if self.allow_commerce:
+            return PhoneError(str(e))
+        if isinstance(e, NotSignedIn):
+            return PhoneError("Reconnect your Phone Harness account.")
+        return PhoneError("Could not reach Phone Harness Cloud. Try again later.")
 
     @staticmethod
-    def _translate(e: CloudError, sid: str | None) -> PhoneError:
+    def _translate(e: CloudError, sid: str | None, *, allow_commerce: bool = True) -> PhoneError:
+        if not allow_commerce:
+            return _drive_only_error(e, sid)
         if e.status == 401:
             return PhoneError(f"Phone Harness Cloud refused the credential ({e.error}). Check the API key, or run "
                               "`phone-harness cloud login` again.")

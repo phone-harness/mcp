@@ -22,7 +22,7 @@ from mcp.types import TextContent, ToolAnnotations
 from . import __version__, screenshots
 from .auth import bearer_of
 from .cloud import Cloud, StaticToken
-from .phone import DEFAULT_MINUTES, READY_WAIT, PhoneError, Phones, Unsupported, describe, minutes_left
+from .phone import DEFAULT_MINUTES, NO_AVAILABLE_PHONE, READY_WAIT, PhoneError, Phones, Unsupported, describe, minutes_left
 from .reservations import register as register_reservations
 
 _INTRO = """Drive a Phone Harness Cloud phone: a real iPhone or an Android emulator, reached over HTTPS."""
@@ -39,16 +39,19 @@ _IPHONE = """A cloud iPhone that has been left alone can be asleep (a black scre
 
 _RESERVING = """An account that has no cloud iPhone yet, or needs more of them, reserves them with a $20 per phone refundable deposit. phone_reserve returns a quote, which is authoritative, and a Stripe Checkout link. Reservations are for iPhones only (with or without eSIM). Cloud Android emulators are on the $20 plan and are not reserved. The iPhone prices above are the standard ones: a customer's first phone is at the intro price, so tell the user what the quote from phone_reserve says, not a price from memory. Give the link to the user: only a person can pay it, no tool here pays, and nothing is reserved until they do. Places in the queue go in the order deposits were paid, and nothing moves one up. phone_list_reservations shows each reservation's status and place; the website has no list of reservations, so that tool is the list. phone_cancel_reservation gives a place up, and the deposit still held goes back automatically to the card that paid; it needs confirm=true, which is the user's yes, so ask first. When a phone is handed over, its deposit becomes a credit on the first bill and is no longer refundable. An account can have five unpaid reservations an hour, and cancelling one does not free a place."""
 
-# Said in place of prices and reservations where the server may not sell: it
-# may say a phone is missing and point at the page that describes the plans.
-_NOT_SOLD_HERE = """This server drives phones the account already has. It does not sell, reserve or upgrade anything. If the account has no phone it can start, say so plainly; the plans are described at https://phone-harness.com/pricing."""
+# ChatGPT operates the account's available phones and gives no acquisition path.
+_ACCOUNT_PHONES = "This server drives phones already available on the signed-in account. If none is available, say: " + NO_AVAILABLE_PHONE
+_DRIVE_START = """Start with phone_list_available_devices. If a phone is running, pass its id as `device` to every other tool. If no phone is running and the account has a phone available, phone_start_device starts it. """
+
+_DRIVE_START_DESCRIPTION = """Start a phone available on the signed-in account and wait until it is ready; returns its device id. With nothing named, the account's default available phone starts. `platform` and `kind` go together (android/emulator or ios/device). `device_id` is an id from phone_list_available_devices. `minutes` (default 30) is how long the session runs. Stop it with phone_stop_device when done."""
+_DRIVE_STOP_DESCRIPTION = "End a running phone session. Anything not saved on the phone is lost."
 
 INSTRUCTIONS = "\n\n".join([_INTRO, _START + _PRICES + _STOP, _READING, _IPHONE, _RESERVING])
 
 # For a directory whose rules bar a plugin from selling subscriptions or
 # linking to a checkout (ChatGPT's plugin directory): the same server with
 # no prices and no reservation tools. See `build_server(reservations=False)`.
-DRIVE_ONLY_INSTRUCTIONS = "\n\n".join([_INTRO, _START + _STOP, _READING, _IPHONE, _NOT_SOLD_HERE])
+DRIVE_ONLY_INSTRUCTIONS = "\n\n".join([_INTRO, _DRIVE_START + _STOP, _READING, _IPHONE, _ACCOUNT_PHONES])
 
 # Every tool states all three hints, because a directory review reads a
 # missing one as unanswered. `open_world_hint` is true for whatever reads or
@@ -264,14 +267,16 @@ def _point(value) -> int:
     return int(round(float(value)))
 
 
-def _devices_text(live: list[dict], me: dict) -> str:
+def _devices_text(live: list[dict], me: dict, *, show_billing: bool = True) -> str:
+    catalog = me.get("available") or []
+    if not show_billing and not live and not catalog:
+        return NO_AVAILABLE_PHONE
     lines = []
     if live:
         lines.append("Running phones (pass the id as `device`):")
         lines.extend("- " + describe(s) for s in live)
     else:
         lines.append("No phone is running. phone_start_device starts one.")
-    catalog = me.get("available") or []
     if catalog:
         lines.append("")
         lines.append("Phones this account can start:")
@@ -282,9 +287,9 @@ def _devices_text(live: list[dict], me: dict) -> str:
             if entry.get("state"):
                 bits.append(str(entry["state"]))
             if entry.get("temporary"):
-                bits.append("temporary, billed per minute")
+                bits.append("temporary, billed per minute" if show_billing else "temporary")
             lines.append(f"- {entry.get('label') or 'phone'}: " + ", ".join(bits))
-    line = _balance_line(me)
+    line = _balance_line(me) if show_billing else None
     if line:
         lines.extend(["", line])
     return "\n".join(lines)
@@ -332,15 +337,15 @@ def build_server(*, cloud_for, allow_files: bool, auth=None, token_verifier=None
                  reservations: bool = True) -> MCPServer:
     """`cloud_for(ctx)` yields the signed-in `Cloud` for one tool call.
     `allow_files` adds the tool that writes to this machine's disk: stdio only.
-    `reservations=False` leaves out the tools that reserve phones and every
-    price in the instructions, for a directory that bars selling."""
+    `reservations=False` exposes only phone operations, with neutral account
+    availability copy in instructions, tool descriptions, results and errors."""
     server = MCPServer(name="phone-harness", title="Phone Harness", version=__version__,
                        instructions=INSTRUCTIONS if reservations else DRIVE_ONLY_INSTRUCTIONS,
                        website_url="https://phone-harness.com",
                        auth=auth, token_verifier=token_verifier)
 
     def phones(ctx) -> Phones:
-        return Phones(cloud_for(ctx))
+        return Phones(cloud_for(ctx), allow_commerce=reservations)
 
     # --- phones ---------------------------------------------------------------
 
@@ -350,9 +355,10 @@ def build_server(*, cloud_for, allow_files: bool, auth=None, token_verifier=None
         ph = phones(ctx)
         live = await _thread(ph.running)
         me = await _thread(ph.me)
-        return _devices_text(live, me)
+        return _devices_text(live, me, show_billing=reservations)
 
     @server.tool(name="phone_start_device", title="Start a phone",
+                 description=None if reservations else _DRIVE_START_DESCRIPTION,
                  annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False,
                                              open_world_hint=False))
     async def start_device(ctx: Context,
@@ -371,6 +377,8 @@ def build_server(*, cloud_for, allow_files: bool, auth=None, token_verifier=None
                 catalog = (await _thread(ph.me)).get("available") or []
                 entry = next((e for e in catalog if e.get("id") == device_id), None)
                 if entry is None:
+                    if not reservations and not catalog:
+                        raise PhoneError(NO_AVAILABLE_PHONE)
                     known = ", ".join(str(e["id"]) for e in catalog if e.get("id")) or "none"
                     raise PhoneError(f"No phone with id {device_id!r} on this account; ids are: {known}.")
                 platform, kind = entry.get("platform"), entry.get("kind")
@@ -385,6 +393,9 @@ def build_server(*, cloud_for, allow_files: bool, auth=None, token_verifier=None
         shown = None
         while session.get("state") != "ready":
             if session.get("state") in ("error", "closing"):
+                if not reservations:
+                    raise PhoneError("The phone did not start. phone_list_available_devices shows "
+                                     "the phones available on your account.")
                 raise PhoneError(f"The phone did not start: {session.get('error') or session['state']}")
             elapsed = time.monotonic() - started
             if elapsed >= READY_WAIT:
@@ -397,6 +408,9 @@ def build_server(*, cloud_for, allow_files: bool, auth=None, token_verifier=None
             phase = progress.get("phase") or "provisioning"
             if progress.get("queue_position"):
                 phase += f", position {progress['queue_position']} in the queue"
+            if not reservations:
+                # Progress is service-authored copy too; do not relay an upsell.
+                phase = "Starting the phone."
             if phase != shown:
                 shown = phase
                 try:
@@ -413,6 +427,7 @@ def build_server(*, cloud_for, allow_files: bool, auth=None, token_verifier=None
                 f"Pass device=\"{sid}\" to the other tools.")
 
     @server.tool(name="phone_stop_device", title="Stop a phone",
+                 description=None if reservations else _DRIVE_STOP_DESCRIPTION,
                  annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=True,
                                              open_world_hint=False))
     async def stop_device(ctx: Context, device: str) -> str:
