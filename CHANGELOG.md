@@ -3,27 +3,32 @@
 ## Unreleased
 
 - Three tools for iMessage on a cloud iPhone: `phone_send_imessage`,
-  `phone_list_imessages` and `phone_imessage_setup`. Phone Harness switches
-  iMessage on for a phone, and until it has, each tool says so.
+  `phone_list_imessages` and `phone_set_up_imessage`. Phone Harness switches
+  iMessage on for a phone and puts on it what it needs (three shortcuts and
+  an automation); until it has, a send and a setup say so.
   `phone_send_imessage` sends plain text to one phone number or email address
   and gives the message's id and the status the API reported: `delivered`,
-  `sent`, `failed` with its reason, `unknown`, or `queued` and `sending` when
-  nobody waited. Only `delivered` is called a delivery, and `unknown` says not
-  to send the message again blindly. Each call carries a new
+  `sent`, `failed` with its reason, `unknown`, or `queued` and `sending` for a
+  send that is not over. Only `delivered` is called a delivery. `sent` is not
+  a failure, and its result says not to send the message again to make sure;
+  `unknown` says not to send it again blindly. Each call carries a new
   `Idempotency-Key`, so a request tried again inside a call cannot send twice:
   a busy phone is asked again for a few seconds, a service with too many
   sends in flight once more after the wait it names, and an answer that never
-  came once more. A cap is never tried again; the error names it and says
-  when it ends.
+  came once more. When the phone is still at it then, the result says that
+  the send is still going, and not that it failed. A cap is never tried
+  again; the error names it and says when it ends.
   `phone_list_imessages` reads the phone's messages, newest first, by
   `direction` and `since`. It is how an agent in a chat reads a reply, because
   a chat cannot receive the API's webhook. The phone's own message coming back
-  is marked `own`, a message cut at 16,000 characters is marked, and one with
-  no text (a picture, a tapback) is said to have none.
-  `phone_imessage_setup` has the phone run its PH Setup shortcut, which pairs
-  it with the service. A phone needs it once, a send to one that has not had
-  it says to call it, and nothing runs it unasked. When the phone cannot
-  finish, the error passes on what the API says has to be done on the phone.
+  is marked `own`, and a message cut at 16,000 characters is marked. A message
+  arrives only when its text holds a space, a vowel or a digit, and an empty
+  list says so. With iMessage switched off for a phone, the list is empty and
+  not an error.
+  `phone_set_up_imessage` has the phone run PH Setup, which pairs it with the
+  service. A phone needs it once, a send to one that has not had it says to
+  call it, and nothing runs it unasked. When the phone does not finish, the
+  error gives the API's own sentence about why.
   All three take the iPhone's `device_id` as `device`, not a running phone's
   id. A send and a setup need a session on the iPhone: when none is running,
   the tool starts one the way `phone_start_device` does, asks once more, and

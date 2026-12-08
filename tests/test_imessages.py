@@ -12,7 +12,7 @@ from pathlib import Path
 
 import httpx2
 import pytest
-from fake_api import IPHONE, NO_SHORTCUTS, NOBODY_ALLOWED, refusal
+from fake_api import IPHONE, NO_SHORTCUTS, NOBODY_ANSWERED, refusal
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from support import connected, start, stdio_server, text_of
@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 README = (ROOT / "README.md").read_text()
 SELF_HOSTING = (ROOT / "docs" / "self-hosting.md").read_text()
 CHANGELOG = (ROOT / "CHANGELOG.md").read_text()
-TOOLS = ("phone_send_imessage", "phone_list_imessages", "phone_imessage_setup")
+TOOLS = ("phone_send_imessage", "phone_list_imessages", "phone_set_up_imessage")
 # Not the number the tools' own sentences give as an example, so that a test can tell the two apart.
 TO = "+14155550142"
 TEXT = "Running ten minutes late, start without me"
@@ -37,8 +37,8 @@ ROUTE = f"/me/devices/{IPHONE}/imessage/messages"
 SETUP_ROUTE = f"/me/devices/{IPHONE}/imessage/setup"
 SEND_FAILED = "Error executing tool phone_send_imessage: "
 LIST_FAILED = "Error executing tool phone_list_imessages: "
-SETUP_FAILED = "Error executing tool phone_imessage_setup: "
-DELIVERED = 'Status: delivered. Messages showed "Delivered" (or a read receipt) under the message.'
+SETUP_FAILED = "Error executing tool phone_set_up_imessage: "
+DELIVERED = 'Status: delivered. Messages showed "Delivered" (or a read receipt) under this message.'
 KEY = re.compile(r"[0-9a-f]{32}")
 # Every way the recipient could be written back.
 PRIVATE = (TO, "4155550142", "415-555-0142", TEXT, TEXT.lower())
@@ -59,7 +59,7 @@ async def read(session, **args):
 
 
 async def setup(session, **args):
-    return await session.call_tool("phone_imessage_setup", {"device": IPHONE, **args})
+    return await session.call_tool("phone_set_up_imessage", {"device": IPHONE, **args})
 
 
 @asynccontextmanager
@@ -136,16 +136,29 @@ async def test_three_tools_to_send_to_read_and_to_set_a_phone_up(api):
     # What a model has to know before it sends for someone.
     said = sender.description
     assert "device_id from phone_list_available_devices" in said and "not a running phone's id" in said
-    assert "Only `delivered` means Messages showed Delivered" in said
+    assert "Only `delivered` means Messages showed Delivered under this message within `wait_seconds`" in said
+    # `sent` is not a failure, and is not a reason to send again.
+    assert ("`sent` is not a failure and can be a delivered message: the phone handed it to Messages, and its "
+            "delivery was not seen within the wait.") in said
+    assert ("Two kinds of message stay `sent` even when they arrive: a text this phone has sent before (to anybody) "
+            "whose delivery was not seen happening during the wait, and the first send on a phone, before the one "
+            "question iOS asks on it has been answered.") in said
+    assert "Never send a `sent` message again to make sure." in said
     assert "after `unknown`, do not send it again blindly" in said
     assert "starts one, says so, and leaves it running: stop it with phone_stop_device" in said
     assert "no SMS fallback" in said and "only when the user has asked" in said
     assert ("A waited send takes the phone's screen for a few seconds and leaves it on the Home Screen: do not use "
             "other phone tools on that iPhone until it returns.") in said
-    assert "phone_imessage_setup has to be run on it once" in said
-    # And why the other tool is how a reply is read.
+    assert "phone_set_up_imessage has to be run on it once" in said
+    # And why the other tool is how a reply is read, and why one missing reply proves nothing.
     said = reader.description
     assert "This is how to read a reply: a chat cannot receive the API's webhook" in said
+    assert ("Not every message arrives: one is listed, about 3 seconds after it reaches the phone, only when its "
+            "text holds a space, a vowel (a e i o u y, in either case, with or without an accent) or a digit. A lone "
+            '"k" or "Hmm", an emoji or a picture by itself never is, so one missing short reply does not mean that '
+            "nobody answered.") in said
+    assert ("An empty list is not an error, and it is also what a phone gives while iMessage is not switched on for "
+            "it.") in said
     assert ("marked `own` is the phone's own message coming back (one it sent to its own address arrives on it "
             "too): skip those") in said
     assert "`since` is a Unix time in seconds: only messages created after it are listed" in said
@@ -159,7 +172,11 @@ async def test_three_tools_to_send_to_read_and_to_set_a_phone_up(api):
     assert "running it again is harmless" in said and "device_id from phone_list_available_devices" in said
     assert "leaves it on the Home Screen: do not use other phone tools on that iPhone until it returns" in said
     assert "starts one, says so, and leaves it running: stop it with phone_stop_device" in said
-    assert "the error says what has to be done on the phone" in said
+    assert "about five seconds (up to about half a minute when the phone does not answer)" in said
+    assert ("For as long as it runs, it waits for somebody to answer a question iOS may ask on the phone's screen "
+            "(Allow, or Always Allow where that is offered)") in said
+    assert "has the phone run PH Setup, a shortcut Phone Harness puts on it" in said
+    assert "the error gives Phone Harness Cloud's own sentence about why" in said
 
 
 def test_the_instructions_say_which_id_these_three_take():
@@ -172,7 +189,10 @@ def test_the_instructions_say_which_id_these_three_take():
     assert ("These three do not take a running phone's id: their `device` is the iPhone's device_id from "
             "phone_list_available_devices") in paragraph
     assert "only `delivered` is a delivery" in paragraph and "must not be sent again blindly" in paragraph
-    assert "phone_imessage_setup has been run on it once (a send says when either is still to do)" in paragraph
+    assert ("`sent` is not a failure and may well have been delivered, so it is never sent again to make sure"
+            ) in paragraph
+    assert "so one missing reply does not mean that nobody answered" in paragraph
+    assert "phone_set_up_imessage has been run on it once (a send says when either is still to do)" in paragraph
     assert "A send or a setup starts a session on the iPhone if none is running, and says so" in paragraph
     assert "do not use other tools on that iPhone until it returns" in paragraph
     assert "iMessage" not in DRIVE_ONLY_INSTRUCTIONS
@@ -203,12 +223,28 @@ async def test_the_hosted_server_sends_as_whoever_called_and_its_second_endpoint
             refused = await send(s)
             not_there = await setup(s)
     assert refused.is_error and text_of(refused) == "Unknown tool: phone_send_imessage"
-    assert not_there.is_error and text_of(not_there) == "Unknown tool: phone_imessage_setup"
+    assert not_there.is_error and text_of(not_there) == "Unknown tool: phone_set_up_imessage"
     # Each account's request went under its own bearer, and the session it needed is its own.
     assert [call[2]["authorization"] for call in api.imessage_calls] == (["Bearer pck_test"] * 2
                                                                          + ["Bearer pck_other"] * 2)
     assert [session["uid"] for session in api.sessions.values()] == ["u_1", "u_2"]
     assert len(api.messages) == 2
+
+
+async def test_nothing_tells_anyone_to_build_what_phone_harness_puts_on_a_phone(api):
+    async with connected(stdio_server(api)) as s:
+        said = [t.description for t in (await s.list_tools()).tools if t.name in TOOLS]
+    said += [value for value in vars(imessages).values() if isinstance(value, str)]
+    said += [*imessages.OUTCOMES.values(), *imessages.REASONS.values(), *imessages.REFUSALS.values()]
+    said += [INSTRUCTIONS, README.split("### iMessage", 1)[1].split("\n### ", 1)[0]]
+    assert len(said) > 40
+    # The shortcuts and the automation are Phone Harness's to put on a phone: no sentence here has anyone make one.
+    making = re.compile(r"\b(build|create|make|install|import|write|record)\b[^.]*\b(shortcut|automation)",
+                        re.IGNORECASE)
+    for text in said:
+        assert not making.search(text), text
+    assert "a shortcut Phone Harness puts on it" in said[2]     # said of PH Setup, where the setup tool is described
+    assert "without the shortcut Phone Harness puts on it" in imessages.REASONS["phone_did_not_respond"]
 
 
 def test_the_docs_list_all_three_tools():
@@ -294,23 +330,32 @@ async def test_a_send_that_cannot_be_right_never_leaves(api, args, says):
 
 
 @pytest.mark.parametrize("status,reason,says", [
-    ("delivered", None, ['Messages showed "Delivered" (or a read receipt) under the message.', "To read a reply"]),
-    ("sent", None, ["handed the message to Messages, so do not send it again",
-                    "Whether it reached the other phone is not known", "this status is not updated later",
-                    "To read a reply"]),
+    ("delivered", None, ['Messages showed "Delivered" (or a read receipt) under this message.', "To read a reply"]),
+    # Not a failure, and not to be sent again: it may well have arrived.
+    ("sent", None, ["handed the message to Messages, and no receipt for it was seen to appear within the wait",
+                    "That is not a failure, and the message may well have reached the other phone",
+                    ("a text this phone has sent before (to anybody), or the first send on a phone, can stay "
+                     "`sent` even when it arrives"),
+                    "Do not send it again to make sure.", "This status is not updated later.", "To read a reply"]),
     ("unknown", None, ["it may or may not have gone", "Do not send it again blindly",
                        "look at the conversation in Messages on the phone's screen, or ask the user"]),
     ("failed", "not_imessage", ["Status: failed (not_imessage). The message did not go.",
-                                "The recipient is not on iMessage, and there is no SMS fallback"]),
+                                ('Messages showed "Not Delivered", and the conversation is a text-message one: the '
+                                 "recipient is not on iMessage."), "There is no SMS fallback"]),
     ("failed", "not_delivered", ["Status: failed (not_delivered). The message did not go.",
                                  'Messages showed "Not Delivered" under the message',
                                  "Check the number or address with the user"]),
-    ("failed", "phone_did_not_respond", ["Status: failed (phone_did_not_respond).", "never picked the message up",
+    ("failed", "phone_did_not_respond", ["Status: failed (phone_did_not_respond).",
+                                         "never picked the message up, so nothing was sent",
+                                         "or without the shortcut Phone Harness puts on it",
                                          "Try once more, and tell the user if it fails again"]),
-    ("failed", "shortcut_failed", ["Status: failed (shortcut_failed).", "could not run the shortcut that sends"]),
+    ("failed", "shortcut_failed", ["Status: failed (shortcut_failed).",
+                                   "The phone's host could not start the shortcut that sends, so nothing was sent."]),
     ("failed", "setup_incomplete", ["Status: failed (setup_incomplete). The message did not go.",
-                                    "The phone stopped to ask for a permission, so nothing was sent.",
-                                    "Open the phone's screen, allow what it asks, and send again."]),
+                                    ("The phone stopped to ask a question before it took the message: nothing was "
+                                     "sent, and nothing will be."),
+                                    ("Answer the question on the phone's screen, or have the user answer it, then "
+                                     "send again.")]),
     ("failed", "phone_needs_update", ["Status: failed (phone_needs_update).", "too old to send",
                                       "tell the user to ask Phone Harness to update it"]),
     # A reason this server has no sentence for is still a failure, named in the API's word.
@@ -346,8 +391,11 @@ async def test_a_send_nobody_waited_for_is_not_called_sent(api, status):
         text = text_of(r)
         assert not r.is_error, text
         assert text.startswith(f"Status: {status}. ")
-        assert 'Do not send it again: phone_list_imessages with direction="outbound" shows it with its final' in text
-        assert "The conversation is left on the phone's screen." in text        # nobody waited for the Home Screen
+        assert ("The send is still going, which is not a failure: do not send it again, and do not use other phone "
+                'tools on that iPhone for a few seconds. phone_list_imessages with direction="outbound" shows the '
+                "message with its final status.") in text
+        assert "With no wait, the conversation is left on the phone's screen." in text     # not the Home Screen
+        assert "never came" not in text                         # this is the first answer, and it came
         assert "Message id msg_" in text and not says_delivered(text) and not private(text)
         if status == "queued":
             # And that is where the final status is read.
@@ -405,7 +453,7 @@ REFUSED = [
      ("iMessage is not switched on for this phone. Only Phone Harness can switch it on: tell the user to ask Phone "
       "Harness.")),
     (refusal("imessage_needs_setup"),
-     ("iMessage is switched on for this phone but not set up on it yet. Call phone_imessage_setup with the same "
+     ("iMessage is switched on for this phone but not set up on it yet. Call phone_set_up_imessage with the same "
       "`device`, then try again.")),
     (refusal("imessage_paused"),
      ("iMessage is paused on this phone: five failed sends in a row pause it, and Phone Harness can pause it too. No "
@@ -460,7 +508,7 @@ async def test_a_refusal_says_what_to_do_and_that_nothing_was_sent(api, reply, s
 
 @pytest.mark.parametrize("state,says", [
     ("not_enabled", "iMessage is not switched on for this phone."),
-    ("needs_setup", "iMessage is switched on for this phone but not set up on it yet. Call phone_imessage_setup"),
+    ("needs_setup", "iMessage is switched on for this phone but not set up on it yet. Call phone_set_up_imessage"),
     ("paused", "iMessage is paused on this phone"),
     ("unavailable", "iMessage is not available for this phone right now"),
 ])
@@ -638,6 +686,32 @@ async def test_a_lost_answer_is_asked_for_again_and_one_message_is_sent(api):
     assert len(api.messages) == 1 and api.messages[0]["id"] in text_of(r)
 
 
+@pytest.mark.parametrize("standing,means", [
+    ("queued", "The phone has been asked to send the message and has not picked it up yet."),
+    ("sending", "The phone has picked the message up, and how it went is not known yet."),
+])
+async def test_a_send_asked_for_again_while_the_phone_is_at_it_is_still_going_and_not_failed(api, standing, means):
+    api.running()
+    api.imessage_drop = 1                                       # the first answer never comes,
+    api.imessage_in_flight = standing                           # and asked again, the API does not wait for the phone
+    async with connected(stdio_server(api)) as s:
+        r = await send(s)
+        api.imessage_in_flight = None                           # then the phone is done with it
+        listed = text_of(await read(s, direction="outbound"))
+    [message] = api.messages
+    assert not r.is_error
+    assert text_of(r) == (f"Status: {standing}. The first answer to this send never came, and this is how the "
+                          f"message stood when Phone Harness Cloud was asked again. {means} The send is still going, "
+                          "which is not a failure: do not send it again, and do not use other phone tools on that "
+                          'iPhone for a few seconds. phone_list_imessages with direction="outbound" shows the '
+                          f'message with its final status. Message id {message["id"]}.')
+    first, second = keys(api)
+    assert first == second                                      # asked again under the same key: one message
+    assert "left on the phone's screen" not in text_of(r)       # somebody did wait: the phone ends on its Home Screen
+    assert not says_delivered(text_of(r)) and not private(text_of(r))
+    assert f'{message["id"]}: outbound to "{TO}", status delivered' in listed    # where its final status is read
+
+
 async def test_an_answer_lost_twice_says_not_to_send_blindly(api):
     api.running()
     api.imessage_drop = 2
@@ -684,7 +758,7 @@ async def test_the_api_is_given_long_enough_to_answer(api):
         for wait in (0, 2.5, 30):
             assert not (await send(s, wait_seconds=wait)).is_error
         assert not (await setup(s)).is_error
-    # The API holds a send for `wait_seconds` and a little more, and a setup for up to about 20 seconds.
+    # The API holds a send for `wait_seconds` and a little more, and a setup for up to about half a minute.
     assert cloud.given == [("POST", ROUTE, 60), ("POST", ROUTE, 62.5), ("POST", ROUTE, 90), ("POST", SETUP_ROUTE, 60)]
 
 
@@ -783,7 +857,7 @@ async def test_a_phone_that_is_not_set_up_says_to_set_it_up_and_then_sends(api):
         sent = await send(s)
     assert refused.is_error
     assert text_of(refused) == (SEND_FAILED + "iMessage is switched on for this phone but not set up on it yet. Call "
-                                "phone_imessage_setup with the same `device`, then try again. Nothing was sent.")
+                                "phone_set_up_imessage with the same `device`, then try again. Nothing was sent.")
     assert not done.is_error and text_of(done) == SET_UP
     assert not sent.is_error and text_of(sent).startswith("Status: delivered.")
     assert [call[:2] for call in api.imessage_calls] == [("POST", ROUTE), ("POST", SETUP_ROUTE), ("POST", ROUTE)]
@@ -796,7 +870,7 @@ async def test_setting_a_phone_up_twice_changes_nothing(api):
     api.running()
     async with connected(stdio_server(api)) as s:
         first, second = await setup(s), await setup(s)
-    assert text_of(first) == text_of(second) == SET_UP
+    assert text_of(first) == text_of(second) == SET_UP           # the phone gets a new token, and nothing else changes
     assert api.imessage_state[IPHONE] == "ready" and len(api.imessage_calls) == 2
 
 
@@ -817,16 +891,20 @@ async def test_with_no_session_one_is_started_for_the_setup_too(api):
     assert api.imessage_state[IPHONE] == "ready"
 
 
-@pytest.mark.parametrize("why", [NOBODY_ALLOWED, NO_SHORTCUTS], ids=["nobody allowed it", "no shortcuts"])
-async def test_a_setup_the_phone_did_not_finish_says_what_the_api_says_has_to_be_done(api, why):
+NOT_FINISHED = "The phone did not finish, so iMessage is not set up on it."
+
+
+@pytest.mark.parametrize("why", [NOBODY_ANSWERED, NO_SHORTCUTS], ids=["nobody answered", "no shortcuts"])
+async def test_a_setup_the_phone_did_not_finish_says_why_in_the_apis_own_sentence(api, why):
     api.running()
     api.imessage_state[IPHONE] = "needs_setup"
     api.imessage_stops = why
     async with connected(stdio_server(api)) as s:
         r = await setup(s)
     assert r.is_error
-    # The one sentence of the API's that a tool here passes on: it is about the phone, and no message is in play.
-    assert text_of(r) == f"{SETUP_FAILED}The phone did not finish setting up. Phone Harness Cloud says: {why}"
+    # The one sentence of the API's that a tool here passes on, as it is: it is about the phone, no message is
+    # in play, and what it says is the cause is not put into other words here.
+    assert text_of(r) == f"{SETUP_FAILED}{NOT_FINISHED} Phone Harness Cloud says: {why}"
     assert api.imessage_state[IPHONE] == "needs_setup" and len(api.imessage_calls) == 1
 
 
@@ -834,15 +912,18 @@ async def test_a_setup_the_phone_did_not_finish_says_what_the_api_says_has_to_be
     (None, imessages.UNFINISHED),
     ("", imessages.UNFINISHED),
     ("  Allow it\n\ton the phone.  ", "Phone Harness Cloud says: Allow it on the phone."),
-    ("x" * 1000, "Phone Harness Cloud says: " + "x" * 400),
-], ids=["no sentence", "an empty one", "over three lines", "a very long one"])
-async def test_what_the_api_says_about_a_setup_is_passed_on_as_one_line_and_not_a_long_one(api, error, says):
+    ("It asked. " * 59, "Phone Harness Cloud says: " + ("It asked. " * 59).strip()),      # 589 characters, whole
+    ("x" * 1000, "Phone Harness Cloud says: " + "x" * 600 + "…"),
+], ids=["no sentence", "an empty one", "over three lines", "a long one", "far too long a one"])
+async def test_what_the_api_says_about_a_setup_is_passed_on_as_it_is_and_on_one_line(api, error, says):
     api.running()
     api.imessage_answers.append((409, {"error": error, "code": "imessage_needs_setup"}, None))
     async with connected(stdio_server(api)) as s:
         r = await setup(s)
-    assert r.is_error and text_of(r) == f"{SETUP_FAILED}The phone did not finish setting up. {says}"
-    assert "PH Setup shortcut once, choose Allow" in imessages.UNFINISHED
+    assert r.is_error and text_of(r) == f"{SETUP_FAILED}{NOT_FINISHED} {says}"
+    # When the API gives no sentence, no cause is made up for it.
+    assert imessages.UNFINISHED == ("Phone Harness Cloud did not say why. Look at the phone's screen, call this once "
+                                    "more, and tell the user if it fails again.")
 
 
 @pytest.mark.parametrize("reply,says", [
@@ -856,8 +937,8 @@ async def test_what_the_api_says_about_a_setup_is_passed_on_as_one_line_and_not_
     ((409, {"error": "This phone's Apple ID has been signed out.", "code": "apple_id_signed_out"}, None),
      "Phone Harness Cloud refused the request with 409 (apple_id_signed_out)."),
     ((502, {"error": "upstream timed out"}, None),
-     ("Phone Harness Cloud answered 502. Whether the phone was set up is not known. Call phone_imessage_setup again: "
-      "running it twice is harmless.")),
+     ("Phone Harness Cloud answered 502. Whether the phone was set up is not known. Call phone_set_up_imessage "
+      "again: running it twice is harmless.")),
 ], ids=["not_enabled", "unavailable", "404", "a new code", "502"])
 async def test_a_setup_that_is_refused_says_why_and_nothing_about_sending(api, reply, says):
     api.running()
@@ -911,8 +992,8 @@ async def test_a_setup_whose_answer_never_came_is_not_run_again_unasked(api):
         r = await setup(s)
     assert r.is_error
     assert text_of(r).startswith(f"{SETUP_FAILED}could not reach {api.url}: ")
-    assert text_of(r).endswith("Whether the phone was set up is not known. Call phone_imessage_setup again: running "
-                               "it twice is harmless.")
+    assert text_of(r).endswith("Whether the phone was set up is not known. Call phone_set_up_imessage again: "
+                               "running it twice is harmless.")
     assert len(api.imessage_calls) == 1
 
 
@@ -923,10 +1004,10 @@ async def test_no_session_after_one_was_started_for_a_setup_is_said_once(api):
     [sid] = api.sessions
     assert r.is_error
     assert text_of(r) == (SETUP_FAILED + "iMessage was not set up. Phone Harness Cloud still says no session is "
-                          "running on this iPhone, though one was just started for it. Try phone_imessage_setup once "
-                          "more, and tell the user if it says so again. No session was running on this iPhone, so "
-                          f"one was started for the setup and is still running as device {sid} (it ends in 29 min). "
-                          "Stop it with phone_stop_device when the phone is no longer needed.")
+                          "running on this iPhone, though one was just started for it. Try phone_set_up_imessage "
+                          "once more, and tell the user if it says so again. No session was running on this iPhone, "
+                          f"so one was started for the setup and is still running as device {sid} (it ends in 29 "
+                          "min). Stop it with phone_stop_device when the phone is no longer needed.")
     assert len(api.imessage_calls) == 2
 
 
@@ -969,8 +1050,8 @@ async def test_an_answer_to_a_setup_that_is_not_a_status_is_not_called_ready(api
         r = await setup(s)
     assert r.is_error
     assert text_of(r) == (SETUP_FAILED + "Phone Harness Cloud answered with something that is not an iMessage status. "
-                          "Whether the phone was set up is not known. Call phone_imessage_setup again: running it "
-                          "twice is harmless.")
+                          "Whether the phone was set up is not known. Call phone_set_up_imessage again: running "
+                          "it twice is harmless.")
 
 
 # --- reading ------------------------------------------------------------------------------
@@ -985,7 +1066,9 @@ async def test_the_list_is_how_a_reply_is_read(api):
         reply = api.received("See you there", TO)
         r = await read(s, direction="inbound", since=since)
     assert text_of(nothing_yet) == ("No inbound messages created after 1765200090.12. Call again later with the same "
-                                    "`since` to look again.")
+                                    "`since` to look again. A reply shows a few seconds after it reaches the phone, "
+                                    "and one with no space, vowel or digit in its text (a lone \"k\" or \"Hmm\", an "
+                                    "emoji, a picture) never arrives.")
     assert not r.is_error
     assert text_of(r) == ("1 inbound message created after 1765200090.12:\n"
                           f'- {reply["id"]}: inbound from "{TO}", 2025-12-08 13:21:40 UTC (created_at 1765200100.12). '
@@ -1056,7 +1139,7 @@ async def test_since_lists_only_what_was_created_after_it(api):
     assert after_first.splitlines()[0] == "2 messages created after 1765200090.12, newest first:"
     assert first["id"] not in after_first and second["id"] in after_first and third["id"] in after_first
     assert after_third == ("No messages created after 1765200110.12. Call again later with the same `since` to look "
-                           "again.")
+                           f"again. {imessages.ARRIVES_LATE}")
 
 
 async def test_an_empty_history_says_what_a_history_holds(api):
@@ -1064,8 +1147,50 @@ async def test_an_empty_history_says_what_a_history_holds(api):
         everything = text_of(await read(s))
         outbound = text_of(await read(s, direction="outbound"))
     assert everything == ("No messages in this iPhone's history. It holds what was sent through the API and what "
-                          "arrived after iMessage was set up on the phone.")
-    assert outbound.startswith("No outbound messages in this iPhone's history.")
+                          "arrived after iMessage was set up on the phone. A phone that iMessage is not switched on "
+                          "for reads as empty too, not as an error. A message with no space, vowel or digit in its "
+                          'text (a lone "k" or "Hmm", an emoji, a picture) never arrives, so this is not proof that '
+                          "nobody wrote.")
+    # What was sent is all there, so nothing is said about what arrives.
+    assert outbound == ("No outbound messages in this iPhone's history. It holds what was sent through the API and "
+                        "what arrived after iMessage was set up on the phone. A phone that iMessage is not switched "
+                        "on for reads as empty too, not as an error.")
+
+
+async def test_a_reply_that_never_arrives_is_no_proof_that_nobody_wrote(api):
+    api.running()
+    async with connected(stdio_server(api)) as s:
+        sent = text_of(await send(s))
+        since = float(re.search(r"since=([0-9.]+)\.$", sent).group(1))
+        # iOS runs the phone's automation only for a text with a space, a vowel or a digit in it.
+        for text in ("k", "Hmm", "brb", "🙂", ""):
+            assert api.received(text, TO) is None
+        nothing = text_of(await read(s, direction="inbound", since=since))
+        reply = api.received("Ok", TO)
+        one = text_of(await read(s, direction="inbound", since=since))
+    assert len(api.messages) == 2                               # the one that was sent, and the one reply that came
+    assert nothing.startswith("No inbound messages created after ") and nothing.endswith(imessages.ARRIVES_LATE)
+    assert one.splitlines()[0] == "1 inbound message created after 1765200090.12:"
+    assert reply["id"] in one and 'Text: "Ok"' in one
+
+
+async def test_a_phone_with_imessage_switched_off_reads_as_empty_and_not_as_an_error(api):
+    api.received("See you there")
+    api.imessage_state[IPHONE] = "not_enabled"
+    async with connected(stdio_server(api)) as s:
+        everything = await read(s)
+        polled = await read(s, direction="inbound", since=1765200000)
+        api.imessage_state[IPHONE] = "unavailable"
+        closed = await read(s)
+    # The API answers 200 with an empty list, and the tool says what else an empty list can mean.
+    assert not everything.is_error and not polled.is_error
+    assert text_of(everything).startswith("No messages in this iPhone's history.")
+    assert "A phone that iMessage is not switched on for reads as empty too, not as an error." in text_of(everything)
+    assert text_of(polled).startswith("No inbound messages created after 1765200000.")
+    assert "See you there" not in text_of(everything) + text_of(polled)
+    # A service that cannot read messages right now is another matter, and says so.
+    assert closed.is_error and text_of(closed).startswith(f"{LIST_FAILED}iMessage is not available for this phone")
+    assert not api.sessions and [call[0] for call in api.imessage_calls] == ["GET"] * 3
 
 
 async def test_older_messages_left_out_by_the_limit_are_said_to_be(api):
@@ -1102,23 +1227,20 @@ async def test_an_erased_message_keeps_its_time_and_status_and_nothing_else(api)
     assert TO not in text and "None" not in text and "null" not in text
 
 
-async def test_a_message_that_was_cut_and_one_with_no_text_are_said_to_be_that(api):
-    cut = api.received("x" * 40, TO, characters=20123)          # 40 stands for the 16,000 the API keeps
-    picture = api.received("", TO)
+async def test_a_message_that_was_cut_is_said_to_be_cut(api):
+    cut = api.received("e" * 40, TO, characters=20123)          # 40 stands for the 16,000 the API keeps
     async with connected(stdio_server(api)) as s:
         lines = text_of(await read(s)).splitlines()
-    assert lines[1] == (f'- {picture["id"]}: inbound from "{TO}", 2025-12-08 13:21:40 UTC (created_at 1765200100.12). '
-                        "No text: a picture or a tapback, which the API does not carry.")
-    assert lines[2] == (f'- {cut["id"]}: inbound from "{TO}", 2025-12-08 13:21:30 UTC (created_at 1765200090.12). '
-                        f'Text, cut short (its first 40 of 20,123 characters): "{"x" * 40}"')
+    assert lines[1] == (f'- {cut["id"]}: inbound from "{TO}", 2025-12-08 13:21:30 UTC (created_at 1765200090.12). '
+                        f'Text, cut short (its first 40 of 20,123 characters): "{"e" * 40}"')
 
 
 async def test_a_cut_message_whose_length_is_not_given_is_still_said_to_be_cut(api):
-    cut = api.received("x" * 40, TO, characters=20123)
+    cut = api.received("e" * 40, TO, characters=20123)
     del cut["characters"]
     async with connected(stdio_server(api)) as s:
         lines = text_of(await read(s)).splitlines()
-    assert lines[1].endswith(f'Text, cut short (its first 40 characters): "{"x" * 40}"')
+    assert lines[1].endswith(f'Text, cut short (its first 40 characters): "{"e" * 40}"')
 
 
 @pytest.mark.parametrize("state", ["needs_setup", "paused"])
@@ -1169,15 +1291,12 @@ async def test_reading_starts_no_session_and_sends_nothing(api):
 
 
 @pytest.mark.parametrize("reply,says", [
-    (refusal("imessage_not_enabled"),
-     ("iMessage is not switched on for this phone. Only Phone Harness can switch it on: tell the user to ask Phone "
-      "Harness.")),
     (refusal("imessage_unavailable"),
      ("iMessage is not available for this phone right now: Phone Harness Cloud has it closed, or the phone's host "
       "cannot do it yet. Try again later, and tell the user if it stays so.")),
     (refusal("bad_request"), "Phone Harness Cloud refused the request with 400 (bad_request)."),
     ((500, {"error": "boom"}, None), "Phone Harness Cloud answered 500. Ask again in a moment."),
-], ids=["not_enabled", "unavailable", "bad_request", "500"])
+], ids=["unavailable", "bad_request", "500"])
 async def test_a_read_that_is_refused_says_why_and_nothing_about_sending(api, reply, says):
     api.imessage_answers.append(reply)
     async with connected(stdio_server(api)) as s:
@@ -1257,19 +1376,19 @@ async def test_a_setup_repeats_nothing_about_a_message_either(api, caplog):
             api.imessage_answers.append(answer)
             said.append(await setup(s))
         # A call that took this tool for the one that sends is refused by the schema, which repeats nothing.
-        said.append(await s.call_tool("phone_imessage_setup", {"to": TO, "text": TEXT}))
+        said.append(await s.call_tool("phone_set_up_imessage", {"to": TO, "text": TEXT}))
         said.append(await setup(s, device=TO))
     assert all(r.is_error for r in said)
     for r in said:
         assert not private(text_of(r)), text_of(r)
-    assert sum("phone_imessage_setup" in line for line in logged(caplog)) == len(said)
+    assert sum("phone_set_up_imessage" in line for line in logged(caplog)) == len(said)
 
 
 async def test_a_schema_error_still_says_which_argument_is_wrong(api):
     async with connected(stdio_server(api)) as s:
         missing = text_of(await s.call_tool("phone_send_imessage", {"to": TO, "text": TEXT}))
         wrong = text_of(await read(s, direction="sideways"))
-        no_phone = text_of(await s.call_tool("phone_imessage_setup", {"to": TO}))
+        no_phone = text_of(await s.call_tool("phone_set_up_imessage", {"to": TO}))
         other = text_of(await s.call_tool("phone_type_keys", {"text": "typed on the screen"}))
     assert "device\n  Field required [type=missing]" in missing and "device\n  Field required" in no_phone
     assert "direction\n  Input should be 'inbound' or 'outbound' [type=literal_error]" in wrong
