@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Two tools for iMessage on a cloud iPhone: `phone_send_imessage` and
+  `phone_list_imessages`. Phone Harness switches iMessage on for a phone, and
+  until it has, each tool says so.
+  `phone_send_imessage` sends plain text to one phone number or email address
+  and gives the message's id and the status the API reported: `delivered`,
+  `sent`, `failed` with its reason, `unknown`, or `queued` and `sending` when
+  nobody waited. Only `delivered` is called a delivery, and `unknown` says not
+  to send the message again blindly. Each call carries a new
+  `Idempotency-Key`, so a request tried again inside a call cannot send twice.
+  When no session is running on the iPhone, the tool starts one the way
+  `phone_start_device` does, sends once more, and says that the session is
+  still running.
+  `phone_list_imessages` reads the phone's messages, newest first, by
+  `direction` and `since`. It is how an agent in a chat reads a reply, because
+  a chat cannot receive the API's webhook. A message the phone sent to itself
+  is marked `own`.
+  Both take the iPhone's `device_id` as `device`, not a running phone's id.
+  Who a message is for and what it says are in no error and no log line. The
+  `/chatgpt` endpoint has neither tool. Against an API from before iMessage,
+  each says so and sends nothing.
 - The hosted server has a second endpoint, `/chatgpt`, for ChatGPT's plugin
   directory, whose rules bar a plugin from selling subscriptions or linking to
   a checkout. It drives the same phones and has no reservation tools and no

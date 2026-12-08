@@ -25,4 +25,6 @@ runs a shell, and keeps no state between tool calls.
 Bind to loopback or pass `--allowed-hosts <public hostname>` so the Host
 header is checked (DNS-rebinding protection). Terminate TLS in front of it.
 Screenshots and on-screen text are personal data; the server does not log
-them, and your proxy should not log request bodies.
+them, and your proxy should not log request bodies. The same goes for who an
+iMessage is for and what it says: they are in a request's body, and in no
+error or log line of the server's.

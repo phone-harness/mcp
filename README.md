@@ -223,6 +223,17 @@ Cloud Android emulators are free to start, then 5¢ per phone-minute, pay as you
 
 A cloud iPhone that has been left alone goes to sleep. Taps, typing and app launches are then refused until `phone_wake` is called, and the refusal says so. A local stdio server also registers `phone_save_screenshot` (write a PNG or JPEG on that machine). Tool names follow [mobile-mcp](https://github.com/mobile-next/mobile-mcp).
 
+### iMessage
+
+A cloud iPhone can send and read iMessages through the API, with nothing typed on its screen, once Phone Harness has switched iMessage on for that phone. These two tools take the iPhone's `device_id` from `phone_list_available_devices` (an id like `iph-0a1b2c3d4e`) as `device`, not a running phone's id.
+
+| Tool | Does |
+| --- | --- |
+| `phone_send_imessage` | Send plain text from the iPhone to one phone number (`+14155550123`) or email address: `to`, and `text` of 1 to 4,000 characters. iMessage only, so no SMS fallback, attachments or group chats. The result gives the message's id and the status the API reported: `delivered` (Messages showed Delivered within `wait_seconds`, 0 to 30, default 8), `sent` (handed to Messages, and nothing more is known), `failed` with the reason, or `unknown` (it may have gone, so it must not be sent again blindly). If no session is running on the iPhone, one is started and left running, and the result says so. |
+| `phone_list_imessages` | The iPhone's messages, newest first: what was sent through the API and what has arrived since iMessage was set up on the phone. This is how an agent in a chat reads a reply, because a chat cannot receive the API's webhook. `direction` is `inbound` or `outbound`; `since` is a Unix time, and only messages created after it are listed; `limit` is 1 to 100 (default 20). An inbound message marked `own` is one the phone sent to itself. |
+
+Only `delivered` is a delivery, and one that happens after the wait is not reported. Each call to `phone_send_imessage` sends a new message; a request tried again inside one call cannot send twice, because every call carries its own `Idempotency-Key`. When iMessage is not switched on for a phone, is paused, or the phone has reached a sending limit, the error says which and what to do. The server keeps no message, and neither the recipient nor the text is in an error or a log line. Until the API has iMessage, each of these tools says so and sends nothing.
+
 ### Reserving a phone
 
 An account with no cloud iPhone yet, or one that needs more of them, reserves them with a $20 per phone refundable deposit; the quote `phone_reserve` returns is authoritative. Reservations are for iPhones only (with or without eSIM). Cloud Android emulators are on the $20 plan and are not reserved. These tools take no `device`, and none of them pays: `phone_reserve` hands back a Stripe Checkout link, and a person opens it and pays the deposit. Nothing is reserved until they do.

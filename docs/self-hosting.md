@@ -37,6 +37,8 @@ There is no tool that installs an app, reads the clipboard, or records the scree
 
 `phone_wake`, `phone_open_url` and `phone_set_orientation` are for a cloud iPhone. Each is one op on the API's session route (`device.wake`, `url.open` with the link, and `device.rotate` with `to`), under the same credential as every other tool. `phone_set_orientation` then says the screen's new size, because a turn changes every coordinate. The phone's host answers how the screen is drawn after the turn, and the size the API reports, which can be the one the session started with, is turned to match; a host that does not say is measured from a screenshot. A turn is refused on a locked phone. When iOS's Portrait Orientation Lock is on, the phone's host turns it off before the turn, through Settings, which takes about a minute and leaves the phone on its Home Screen. The lock then stays off until a turn back to portrait, which puts it on again, when a turn was what switched it off. The tool waits up to 200 seconds for a turn, where every other op is given 90. The API has to wait that long for the phone's host too, or it answers 502 while the phone is still turning; a 502 from a turn therefore says to look before asking again. `phone_open_url` takes an https link only: it checks the link before sending it, as the API and the phone's host do again, and never repeats it in a result or an error. Cloud iPhones are set up with no passcode, and `phone_wake` never types one. An Android emulator has none of these ops, and an API or a phone host from before them answers that it cannot; the tool then says what to do instead.
 
+`phone_send_imessage` and `phone_list_imessages` are for a cloud iPhone that Phone Harness has switched iMessage on for, and are registered in both modes. They call the API's iMessage routes for that phone (`POST` and `GET /me/devices/{device_id}/imessage/messages`), so `device` is the iPhone's `device_id` from `phone_list_available_devices`, not a running phone's id. A send carries an `Idempotency-Key` that is new for each tool call and the same for every attempt inside it, so a request that is tried again (a busy phone, an answer that never came) cannot send twice. A send needs a session on the iPhone: when the API answers `no_session`, the tool starts one the way `phone_start_device` does, sends once more, and says in its result that the session is still running. The result gives the status in the API's own word (`delivered`, `sent`, `failed` with its reason, `unknown`, or `queued` and `sending` when nobody waited), and only `delivered` is called a delivery. The API can post each inbound message to a webhook; an agent in a chat cannot receive one, so `phone_list_imessages` is how it reads a reply. Each of the API's error codes has a sentence in the tool, and the API's own error text is not passed on. Against an API from before iMessage (a 404, and no `imessage` on the iPhones in `GET /me`), each tool says so and sends nothing. The second endpoint, which only drives phones (`/chatgpt` on the hosted server), has neither tool.
+
 `phone_reserve`, `phone_list_reservations` and `phone_cancel_reservation` are registered in both modes. They forward the same credential as the phone tools and call the API's reservation routes. None of them pays: `phone_reserve` returns a Stripe Checkout link for a person to open. Reserving takes a $20 per phone refundable deposit, and the quote the tool returns is authoritative. Reservations are for iPhones only (with or without eSIM). Cloud Android emulators are on the $20 plan and are not reserved. An account can have five unpaid reservations an hour, and cancelling one does not free a place. Against an API with no reservation routes (a 404), each tool says reservations are not available there and changes nothing.
 
 [<img src="https://img.shields.io/badge/VS_Code-Install-0098FF?style=flat-square&logo=visualstudiocode&logoColor=white" alt="Install in VS Code">](https://vscode.dev/redirect/mcp/install?name=phone-harness&config=%7B%22command%22%3A%22uvx%22%2C%22args%22%3A%5B%22phone-harness-mcp%22%5D%7D)
@@ -221,7 +223,8 @@ the domain. `mcp.phone-harness.com` runs this way.
 
 `vercel.json` sets `maxDuration` to 300 s so `phone_start_device` can wait
 for a phone to boot. The server itself gives up after 240 s and asks the
-service to end that session.
+service to end that session. A `phone_send_imessage` that has to start a
+session first waits for it the same way.
 
 ### Docker
 
@@ -238,6 +241,12 @@ docker run --rm -p 8000:8000 phone-harness-mcp --port 8000 --host 0.0.0.0 --allo
   not a security boundary between you and your own account.
 - Screenshots and text read from the phone pass through unlogged. API keys
   are never written to logs.
+- Who an iMessage is for and what it says go to Phone Harness Cloud and
+  nowhere else. No error and no log line from `phone_send_imessage` repeats
+  them, the error for arguments that do not fit the tool's schema included,
+  and the server keeps no message: `phone_list_imessages` reads the API's
+  history each time. A proxy in front of the server should not log request
+  bodies, which carry both.
 - Cloud Android emulators are free to start, then 5¢ per phone-minute, pay as
   you go. A Cloud iPhone is a flat monthly subscription, not billed by the
   minute: $80/mo, or $100/mo with an eSIM, with 20% off billed annually
@@ -261,10 +270,11 @@ uv run pytest            # a fake Phone Harness Cloud API; no account needed
 uv run phone-harness-mcp --help
 ```
 
-Layout: `src/phone_harness_mcp/{cli,server,phone,reservations,cloud,screenshots,auth,vercel}.py`.
+Layout: `src/phone_harness_mcp/{cli,server,phone,imessages,reservations,cloud,screenshots,auth,vercel}.py`.
 `cloud.py` is the HTTP client, `phone.py` turns API answers into sentences for
-the model, `server.py` is the tool set, `reservations.py` is the three tools
-that reserve an iPhone, `auth.py` is hosted-mode bearer handling.
+the model, `server.py` is the tool set, `imessages.py` is the two iMessage
+tools, `reservations.py` is the three tools that reserve an iPhone, `auth.py`
+is hosted-mode bearer handling.
 
 `tests/test_reservations_live.py` runs the reservation tools against a real
 phone-cloud on this machine (Stripe faked). It is skipped unless
