@@ -22,9 +22,10 @@
   `direction` and `since`. It is how an agent in a chat reads a reply, because
   a chat cannot receive the API's webhook. The phone's own message coming back
   is marked `own`, and a message cut at 16,000 characters is marked. A message
-  arrives only when its text holds a space, a vowel or a digit, and an empty
-  list says so. With iMessage switched off for a phone, the list is empty and
-  not an error.
+  arrives only when its text holds a space, a Latin vowel or a digit (so not a
+  lone "k", an emoji, or text in Chinese, Japanese or Thai, which are written
+  without spaces), and an empty list says so. With iMessage switched off for a
+  phone, the list is empty and not an error.
   `phone_set_up_imessage` has the phone run PH Setup, which pairs it with the
   service. A phone needs it once, a send to one that has not had it says to
   call it, and nothing runs it unasked. When the phone does not finish, the

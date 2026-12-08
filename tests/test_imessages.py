@@ -154,9 +154,10 @@ async def test_three_tools_to_send_to_read_and_to_set_a_phone_up(api):
     said = reader.description
     assert "This is how to read a reply: a chat cannot receive the API's webhook" in said
     assert ("Not every message arrives: one is listed, about 3 seconds after it reaches the phone, only when its "
-            "text holds a space, a vowel (a e i o u y, in either case, with or without an accent) or a digit. A lone "
-            '"k" or "Hmm", an emoji or a picture by itself never is, so one missing short reply does not mean that '
-            "nobody answered.") in said
+            "text holds a space, a Latin vowel (a e i o u y, in either case, with or without an accent) or a digit. "
+            'One with none of them never is (a lone "k" or "Hmm", an emoji or a picture by itself, or text in '
+            "Chinese, Japanese or Thai, which are written without spaces), so one missing short reply does not mean "
+            "that nobody answered.") in said
     assert ("An empty list is not an error, and it is also what a phone gives while iMessage is not switched on for "
             "it.") in said
     assert ("marked `own` is the phone's own message coming back (one it sent to its own address arrives on it "
@@ -191,7 +192,9 @@ def test_the_instructions_say_which_id_these_three_take():
     assert "only `delivered` is a delivery" in paragraph and "must not be sent again blindly" in paragraph
     assert ("`sent` is not a failure and may well have been delivered, so it is never sent again to make sure"
             ) in paragraph
-    assert "so one missing reply does not mean that nobody answered" in paragraph
+    assert ('a reply with no space, Latin vowel or digit in its text (a lone "k", an emoji, a picture, or text in '
+            "Chinese, Japanese or Thai, which are written without spaces) never arrives, so one missing reply does "
+            "not mean that nobody answered.") in paragraph
     assert "phone_set_up_imessage has been run on it once (a send says when either is still to do)" in paragraph
     assert "A send or a setup starts a session on the iPhone if none is running, and says so" in paragraph
     assert "do not use other tools on that iPhone until it returns" in paragraph
@@ -1067,8 +1070,9 @@ async def test_the_list_is_how_a_reply_is_read(api):
         r = await read(s, direction="inbound", since=since)
     assert text_of(nothing_yet) == ("No inbound messages created after 1765200090.12. Call again later with the same "
                                     "`since` to look again. A reply shows a few seconds after it reaches the phone, "
-                                    "and one with no space, vowel or digit in its text (a lone \"k\" or \"Hmm\", an "
-                                    "emoji, a picture) never arrives.")
+                                    "and one with no space, Latin vowel or digit in its text (a lone \"k\" or "
+                                    "\"Hmm\", an emoji, a picture, or text in Chinese, Japanese or Thai, which are "
+                                    "written without spaces) never arrives.")
     assert not r.is_error
     assert text_of(r) == ("1 inbound message created after 1765200090.12:\n"
                           f'- {reply["id"]}: inbound from "{TO}", 2025-12-08 13:21:40 UTC (created_at 1765200100.12). '
@@ -1148,9 +1152,10 @@ async def test_an_empty_history_says_what_a_history_holds(api):
         outbound = text_of(await read(s, direction="outbound"))
     assert everything == ("No messages in this iPhone's history. It holds what was sent through the API and what "
                           "arrived after iMessage was set up on the phone. A phone that iMessage is not switched on "
-                          "for reads as empty too, not as an error. A message with no space, vowel or digit in its "
-                          'text (a lone "k" or "Hmm", an emoji, a picture) never arrives, so this is not proof that '
-                          "nobody wrote.")
+                          "for reads as empty too, not as an error. A message with no space, Latin vowel or digit "
+                          'in its text (a lone "k" or "Hmm", an emoji, a picture, or text in Chinese, Japanese or '
+                          "Thai, which are written without spaces) never arrives, so this is not proof that nobody "
+                          "wrote.")
     # What was sent is all there, so nothing is said about what arrives.
     assert outbound == ("No outbound messages in this iPhone's history. It holds what was sent through the API and "
                         "what arrived after iMessage was set up on the phone. A phone that iMessage is not switched "
@@ -1162,7 +1167,7 @@ async def test_a_reply_that_never_arrives_is_no_proof_that_nobody_wrote(api):
     async with connected(stdio_server(api)) as s:
         sent = text_of(await send(s))
         since = float(re.search(r"since=([0-9.]+)\.$", sent).group(1))
-        # iOS runs the phone's automation only for a text with a space, a vowel or a digit in it.
+        # iOS runs the phone's automation only for a text with a space, a Latin vowel or a digit in it.
         for text in ("k", "Hmm", "brb", "🙂", ""):
             assert api.received(text, TO) is None
         nothing = text_of(await read(s, direction="inbound", since=since))
@@ -1172,6 +1177,18 @@ async def test_a_reply_that_never_arrives_is_no_proof_that_nobody_wrote(api):
     assert nothing.startswith("No inbound messages created after ") and nothing.endswith(imessages.ARRIVES_LATE)
     assert one.splitlines()[0] == "1 inbound message created after 1765200090.12:"
     assert reply["id"] in one and 'Text: "Ok"' in one
+
+
+async def test_text_written_without_spaces_arrives_only_with_a_space_a_digit_or_a_latin_vowel_in_it(api):
+    # Chinese, Japanese and Thai are written without spaces, so text of any length in them can hold none of the
+    # three, and neither does one word in another script that is not Latin.
+    for text in ("你好", "你好，今天晚上一起吃饭吗", "こんにちは", "สวัสดี", "привет"):
+        assert api.received(text, TO) is None, text
+    reply = api.received("你好 2", TO)
+    async with connected(stdio_server(api)) as s:
+        lines = text_of(await read(s, direction="inbound")).splitlines()
+    assert len(api.messages) == 1 and lines[0] == "1 inbound message:"
+    assert lines[1].startswith(f'- {reply["id"]}: inbound from "{TO}"') and lines[1].endswith('Text: "你好 2"')
 
 
 async def test_a_phone_with_imessage_switched_off_reads_as_empty_and_not_as_an_error(api):

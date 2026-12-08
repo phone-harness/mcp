@@ -25,8 +25,8 @@ failed ones in a row pause the phone. A send asked for again under its key is
 answered before anything else is looked at, with the message as it stands.
 With iMessage switched off for a phone, a send and a setup are refused and its
 history reads as empty. A message arrives only when its text holds a space, a
-vowel or a digit (`arrives`). `.imessage_calls` keeps each request with its
-headers, body and query. The status, settings and webhook routes are not
+Latin vowel or a digit (`arrives`). `.imessage_calls` keeps each request with
+its headers, body and query. The status, settings and webhook routes are not
 played. No error here repeats a recipient or a message's text, as the API's
 never do.
 """
@@ -142,8 +142,10 @@ def refusal(code, **fields):
 def arrives(text):
     """Does a message with this text reach the API at all? iOS has no trigger
     for "any message": the phone's automation runs when the text holds a space,
-    a vowel (a e i o u y, in either case, with or without an accent) or a
-    digit. A lone "Hmm" or "k", an emoji or a picture by itself does not."""
+    a Latin vowel (a e i o u y, in either case, with or without an accent) or a
+    digit. A lone "Hmm" or "k", an emoji or a picture by itself does not, nor
+    does one word in a script that is not Latin, nor text of any length in a
+    script written without spaces (Chinese, Japanese, Thai) that holds none."""
     plain = "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c))
     return re.search(r"[ aeiouyAEIOUY0-9]", plain) is not None
 
