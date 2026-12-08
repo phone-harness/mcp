@@ -606,6 +606,27 @@ async def test_a_wait_longer_than_a_call_should_take_is_not_sat_through(api):
     assert len(sends(api)) == 1 and not api.messages
 
 
+@pytest.mark.parametrize("answer, says", [
+    # A wait nobody can sleep for does not make a phone a busy one,
+    ((409, {"error": "the phone is busy with another operation", "retry_after_seconds": float("nan")}, None),
+     "Phone Harness Cloud refused the request with 409. Nothing was sent."),
+    ((409, {"error": "the phone is busy with another operation", "retry_after_seconds": "nan"}, None),
+     "Phone Harness Cloud refused the request with 409. Nothing was sent."),
+    # and a busy service that names one is not waited for.
+    ((503, {"error": "Too many messages are being sent right now.", "code": "imessage_busy",
+            "retry_after_seconds": float("nan")}, None),
+     ("Phone Harness Cloud is sending as many messages as it can at once. Try again shortly. Nothing was "
+      "sent.")),
+])
+async def test_a_wait_that_is_not_a_number_of_seconds_is_not_slept_on(api, answer, says):
+    api.running()
+    api.imessage_answers.append(answer)
+    async with connected(stdio_server(api)) as s:
+        r = await send(s)
+    assert r.is_error and text_of(r) == SEND_FAILED + says
+    assert len(sends(api)) == 1 and not api.messages
+
+
 async def test_a_lost_answer_is_asked_for_again_and_one_message_is_sent(api):
     api.running()
     api.imessage_drop = 1
