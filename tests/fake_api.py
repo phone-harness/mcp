@@ -17,12 +17,14 @@ ever charges anyone. `.reservation_calls` keeps each of those requests with its
 headers and body.
 
 And it plays iMessage on the account's iPhone (phone-cloud's contract for
-PHO-483): `POST` and `GET /me/devices/{device_id}/imessage/messages`, and the
-`imessage` object each iPhone carries in `GET /me`. Nothing is sent to anyone:
-a send becomes a row in `.messages` with whatever `.imessage_outcome` says
-became of it. `.imessage_calls` keeps each request with its headers, body and
-query. The status, settings and webhook routes are not played. No error here
-repeats a recipient or a message's text, as the API's never do.
+PHO-483, v2): `POST` and `GET /me/devices/{device_id}/imessage/messages`,
+`POST /me/devices/{device_id}/imessage/setup`, and the `imessage` object each
+iPhone carries in `GET /me`. Nothing is sent to anyone: a send becomes a row
+in `.messages` with whatever `.imessage_outcome` says became of it, and five
+failed ones in a row pause the phone. `.imessage_calls` keeps each request
+with its headers, body and query. The status, settings and webhook routes are
+not played. No error here repeats a recipient or a message's text, as the
+API's never do.
 """
 from __future__ import annotations
 
@@ -94,26 +96,40 @@ IMESSAGE_REFUSALS = {
     "bad_wait": (400, "wait_seconds is a number from 0 to 30."),
     "bad_request": (400, "That request was not understood."),
     "imessage_not_enabled": (403, "iMessage is not switched on for this phone."),
-    "imessage_needs_setup": (409, "iMessage is switched on for this phone, and its shortcuts are not set up yet."),
+    "imessage_needs_setup": (409, "iMessage is switched on for this phone, and setup has not been run on it yet."),
     "imessage_paused": (409, "iMessage is paused on this phone after five failed sends in a row."),
     "no_session": (409, "Start a session on this iPhone first."),
     "idempotency_conflict": (409, "Idempotency-Key was already used with a different request."),
     "rate_limited": (429, "This phone has reached one of its sending limits."),
     "imessage_unavailable": (503, "iMessage is closed right now."),
+    "imessage_busy": (503, "Too many messages are being sent right now."),
 }
-# What the routes answer for an iPhone in each state other than `ready`. A
-# paused phone can still be read.
+# What a send answers for an iPhone in each state other than `ready`. Every
+# route answers the first and the last; a phone that is paused, or not set up
+# yet, can still be read.
 IMESSAGE_STATES = {"not_enabled": "imessage_not_enabled", "needs_setup": "imessage_needs_setup",
                    "paused": "imessage_paused", "unavailable": "imessage_unavailable"}
+# Why a setup did not finish, as the API says it in the `error` of its 409.
+NO_SHORTCUTS = "The Phone Harness shortcuts are not on this phone."
+NOBODY_ALLOWED = ("The phone asked for a permission and nobody answered. Open the phone, run PH Setup once, choose "
+                  "Allow, and try again.")
+PAUSE_AFTER = 5          # failed sends in a row
+IMESSAGE_LIMITS = {"new_contacts_per_day": 25, "new_contacts_per_hour": 10, "sends_per_day": 1000,
+                   "sends_per_recipient_per_minute": 30}
 EMAIL = re.compile(r"[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+")
 
 
 def refusal(code, **fields):
     """An iMessage refusal as the API words it, as (status, body, headers): the
-    body is `error`, `code`, and whatever fields that code carries. A test can
-    put one in `.imessage_answers`."""
+    body is `error`, `code`, and whatever fields that code carries. A cap and a
+    service with too many sends in flight say when to come back, in the body
+    and in a `Retry-After` header. A test can put one in `.imessage_answers`."""
     status, sentence = IMESSAGE_REFUSALS[code]
-    return status, {"error": sentence, "code": code, **fields}, None
+    if code == "imessage_busy":
+        fields.setdefault("retry_after_seconds", 2)
+    after = fields.get("retry_after_seconds")
+    headers = {"Retry-After": f"{after:g}"} if code in ("rate_limited", "imessage_busy") and after is not None else None
+    return status, {"error": sentence, "code": code, **fields}, headers
 
 
 def recipient(to):
@@ -230,12 +246,15 @@ class FakeCloud:
         self.home_turns = False       # True: a large iPhone, whose Home Screen turns with the phone
         self.imessage_live = True     # False: an API from before iMessage; its routes are 404 and /me says nothing
         self.imessage_state = {IPHONE: "ready"}   # each iPhone's: ready, not_enabled, needs_setup, paused, unavailable
+        self.imessage_stops = None    # set: why a setup does not finish on the phone, in the API's sentence
+        self.imessage_paired = {}     # device_id -> when setup last ran on it
+        self.imessage_failures = {}   # device_id -> failed sends in a row
         self.messages = []            # every iPhone's history, oldest first
         self.imessage_calls = []      # (method, path, headers with lowercase names, body, query)
         self.imessage_keys = {}       # (uid, device_id, Idempotency-Key) -> (body, message id)
         self.imessage_answers = []    # (status, body, headers): what the next iMessage requests answer, in turn
         self.imessage_outcome = ("delivered", None)     # what becomes of a send: its status and reason
-        self.imessage_drop = 0        # the next N sends are made, and then never answered
+        self.imessage_drop = 0        # the next N sends or setups are made, and then never answered
         self._clock = 1765200090.12   # when the next message is created; each one is ten seconds on
 
     # --- lifecycle --------------------------------------------------------------
@@ -679,12 +698,14 @@ class FakeCloud:
         state = self.imessage_state.get(device)
         if state is None:
             raise _Reply(404, {"error": "No such assigned iPhone"})
-        if state in ("unavailable", "not_enabled", "needs_setup"):
+        if state in ("unavailable", "not_enabled"):
             raise _Reply(*refusal(IMESSAGE_STATES[state]))
         if parts[4:] == ["messages"] and method == "POST":
-            return self.imessage_send(user, device, state, body, h.headers.get("Idempotency-Key"))
+            return self.imessage_send(user, device, body, h.headers.get("Idempotency-Key"))
         if parts[4:] == ["messages"] and method == "GET":
             return self.imessage_list(device, query)
+        if parts[4:] == ["setup"] and method == "POST":
+            return self.imessage_setup(user, device)
         raise _Reply(404, {"error": "not found"})
 
     def session_on(self, user, device):
@@ -693,9 +714,43 @@ class FakeCloud:
         return any(s["uid"] == user["uid"] and s["platform"] == "ios" and s["state"] == "ready"
                    and (s["created"].get("device_id") or IPHONE) == device for s in self.sessions.values())
 
-    def imessage_send(self, user, device, state, body, key):
-        if state == "paused":
-            raise _Reply(*refusal("imessage_paused"))
+    def busy(self):
+        """A phone in the middle of another operation refuses the next one, and says when to come back."""
+        with self.lock:
+            if self.busy_times:
+                self.busy_times -= 1
+                raise _Reply(409, {"error": "the phone is busy with another operation", "retry_after_seconds": 1})
+
+    def imessage_status(self, device):
+        """The status object, as a setup answers with it."""
+        state, paired = self.imessage_state[device], self.imessage_paired.get(device)
+        return {"device_id": device, "enabled": state != "not_enabled", "state": state,
+                "detail": IMESSAGE_REFUSALS[IMESSAGE_STATES[state]][1] if state != "ready" else None,
+                "paused": {"at": self._clock, "reason": "failures"} if state == "paused" else None,
+                "setup": {"paired": paired is not None, "paired_at": paired, "last_heartbeat_at": None,
+                          "last_inbound_at": None, "last_sent_at": None},
+                "webhook": {"url": None, "secret_set": False}, "limits": dict(IMESSAGE_LIMITS),
+                "usage": {"sends_today": 0, "new_contacts_today": 0, "new_contacts_this_hour": 0},
+                "retention_days": 30}
+
+    def imessage_setup(self, user, device):
+        """The phone runs its setup shortcut, which pairs it with the service. Running it again changes nothing."""
+        if not self.session_on(user, device):
+            raise _Reply(*refusal("no_session", device_id=device))
+        self.busy()
+        if self.imessage_stops:
+            raise _Reply(*refusal("imessage_needs_setup", error=self.imessage_stops))
+        self.imessage_paired[device] = self._clock
+        if self.imessage_state[device] == "needs_setup":
+            self.imessage_state[device] = "ready"
+        if self.imessage_drop:
+            self.imessage_drop -= 1
+            raise _Dropped()
+        return 200, self.imessage_status(device), None
+
+    def imessage_send(self, user, device, body, key):
+        if set(body) - {"to", "text", "wait_seconds"}:
+            raise _Reply(*refusal("bad_request"))
         to, text, wait = recipient(body.get("to")), body.get("text"), body.get("wait_seconds", 8)
         if to is None:
             raise _Reply(*refusal("bad_recipient"))
@@ -708,18 +763,22 @@ class FakeCloud:
             sent, made = known
             if sent != body:
                 raise _Reply(*refusal("idempotency_conflict"))
+            # A repeat is answered whatever has become of the phone since.
             message = next(m for m in self.messages if m["id"] == made)
         else:
+            state = self.imessage_state[device]
+            if state != "ready":
+                raise _Reply(*refusal(IMESSAGE_STATES[state]))
             if not self.session_on(user, device):
                 raise _Reply(*refusal("no_session", device_id=device))
-            with self.lock:
-                if self.busy_times:
-                    self.busy_times -= 1
-                    raise _Reply(409, {"error": "the phone is busy with another operation",
-                                       "retry_after_seconds": 1})
+            self.busy()
             message = self.sent(to, text, device=device)
             if key:
                 self.imessage_keys[(user["uid"], device, key)] = (body, message["id"])
+            failures = self.imessage_failures.get(device, 0) + 1 if message["status"] == "failed" else 0
+            self.imessage_failures[device] = failures
+            if failures >= PAUSE_AFTER:
+                self.imessage_state[device] = "paused"
         if self.imessage_drop:
             self.imessage_drop -= 1
             raise _Dropped()
@@ -729,6 +788,8 @@ class FakeCloud:
         return 200, message, None
 
     def imessage_list(self, device, query):
+        if set(query) - {"limit", "cursor", "direction", "since"}:
+            raise _Reply(*refusal("bad_request"))
         direction = query.get("direction")
         try:
             limit = int(query.get("limit", 50))
@@ -760,10 +821,15 @@ class FakeCloud:
         message["delivered_at"] = round(at + 2.88, 2) if status == "delivered" else None
         return message
 
-    def received(self, text, sender="+14155550123", *, own=False, device=IPHONE):
-        """A message that arrived on the phone. `own`: one the phone sent to itself, which comes back as inbound."""
+    def received(self, text, sender="+14155550123", *, own=False, characters=None, device=IPHONE):
+        """A message that arrived on the phone. `own`: the phone's own message
+        coming back. `characters`: how long the message was, when `text` is
+        only the start the API kept of it. A message with no text (a picture,
+        a tapback) arrives with an empty one."""
         message = self._message(device, direction="inbound", **{"from": sender}, text=text,
-                                characters=len(text), status="received", own=own)
+                                characters=characters or len(text), status="received", own=own)
+        if characters:
+            message["truncated"] = True
         message["received_at"] = message["created_at"]
         return message
 

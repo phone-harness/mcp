@@ -4,7 +4,7 @@ A "device" to the tools is a session id at the API. Every op goes to
 `POST /sessions/{id}/op`, and the API's own executor runs it on whichever
 phone the session holds, an Android emulator or a real iPhone, so this module
 knows nothing about either. What a phone cannot do comes back as `Unsupported`.
-(The two iMessage tools are the exception: they name an iPhone, not a session.
+(The iMessage tools are the exception: they name an iPhone, not a session.
 See imessages.py.)
 
 Errors are translated here, once, into sentences a model can act on.

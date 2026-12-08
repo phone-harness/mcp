@@ -32,7 +32,7 @@ from support import connected, stdio_server
 pytestmark = pytest.mark.anyio
 
 RESERVING = {"phone_reserve", "phone_list_reservations", "phone_cancel_reservation"}
-MESSAGING = {"phone_send_imessage", "phone_list_imessages"}
+MESSAGING = {"phone_send_imessage", "phone_list_imessages", "phone_imessage_setup"}
 # What the endpoint that only drives phones leaves out.
 NOT_DRIVING = RESERVING | MESSAGING
 TOKEN = "challenge-token_123"
@@ -116,7 +116,9 @@ async def test_what_touches_the_screen_is_open_world(api):
                  "phone_send_imessage", "phone_list_imessages"):
         assert by_name[name].open_world_hint is True, name
     for name in ("phone_list_available_devices", "phone_start_device", "phone_stop_device", "phone_get_screen_size",
-                 "phone_wake", "phone_reserve"):
+                 "phone_wake", "phone_reserve",
+                 # Pairing a phone with the service is between the two of them.
+                 "phone_imessage_setup"):
         assert by_name[name].open_world_hint is False, name
 
 
