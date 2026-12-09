@@ -4,6 +4,8 @@ A "device" to the tools is a session id at the API. Every op goes to
 `POST /sessions/{id}/op`, and the API's own executor runs it on whichever
 phone the session holds, an Android emulator or a real iPhone, so this module
 knows nothing about either. What a phone cannot do comes back as `Unsupported`.
+(The iMessage tools are the exception: they name an iPhone, not a session.
+See imessages.py.)
 
 Errors are translated here, once, into sentences a model can act on.
 """
@@ -12,11 +14,13 @@ from __future__ import annotations
 import base64
 import time
 
+import anyio
 from mcp.server.mcpserver.exceptions import ToolError
 
 from .cloud import Cloud, CloudError, NotSignedIn, Unreachable
 
 READY_WAIT = 240        # seconds to wait for a starting phone before giving it back, as the CLI does
+READY_POLL = 2          # seconds between two looks at a phone that is starting
 BUSY_WAIT = 12          # seconds of retrying a 409 "busy" before the model is told
 OP_WAIT = 90            # seconds the API is given to answer one op
 # A turn that has to change Portrait Orientation Lock goes through Settings
@@ -253,3 +257,46 @@ class Phones:
                 text = f"{text} ({e.code})"
             return PhoneError(text)
         return PhoneError(f"Phone Harness Cloud answered {e.status}: {e.error}")
+
+
+async def start_and_wait(ph: Phones, body: dict, ctx) -> dict:
+    """Start a session and wait until its phone is ready; the session as the
+    API last described it.
+
+    What phone_start_device does, and what a tool that needs a phone running
+    does first (an iMessage needs a session on its iPhone), so the two start
+    one the same way. `ctx` is told each new phase. A phone that is not ready
+    after READY_WAIT is given back."""
+    session = await anyio.to_thread.run_sync(ph.start, body)
+    sid = session["id"]
+    started = time.monotonic()
+    shown = None
+    while session.get("state") != "ready":
+        if session.get("state") in ("error", "closing"):
+            if not ph.allow_commerce:
+                raise PhoneError("The phone did not start. phone_list_available_devices shows "
+                                 "the phones available on your account.")
+            raise PhoneError(f"The phone did not start: {session.get('error') or session['state']}")
+        elapsed = time.monotonic() - started
+        if elapsed >= READY_WAIT:
+            try:
+                await anyio.to_thread.run_sync(ph.stop, sid)
+            except PhoneError:
+                pass
+            raise PhoneError(f"Gave up after {READY_WAIT}s waiting for the phone; asked the service to end session {sid}.")
+        progress = session.get("progress") or {}
+        phase = progress.get("phase") or "provisioning"
+        if progress.get("queue_position"):
+            phase += f", position {progress['queue_position']} in the queue"
+        if not ph.allow_commerce:
+            # Progress is service-authored copy too; do not relay an upsell.
+            phase = "Starting the phone."
+        if phase != shown:
+            shown = phase
+            try:
+                await ctx.report_progress(elapsed, READY_WAIT, phase)
+            except Exception:   # a client without a progress token
+                pass
+        await anyio.sleep(READY_POLL)
+        session = await anyio.to_thread.run_sync(ph.session, sid)
+    return session

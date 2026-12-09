@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import functools
 import json
-import time
 from pathlib import Path
 from typing import Literal
 
@@ -22,7 +21,9 @@ from mcp.types import TextContent, ToolAnnotations
 from . import __version__, screenshots
 from .auth import bearer_of
 from .cloud import Cloud, StaticToken
-from .phone import DEFAULT_MINUTES, NO_AVAILABLE_PHONE, READY_WAIT, PhoneError, Phones, Unsupported, describe, minutes_left
+from .imessages import register as register_imessages
+from .phone import (DEFAULT_MINUTES, NO_AVAILABLE_PHONE, PhoneError, Phones, Unsupported, describe, minutes_left,
+                    start_and_wait)
 from .reservations import register as register_reservations
 
 _INTRO = """Drive a Phone Harness Cloud phone: a real iPhone or an Android emulator, reached over HTTPS."""
@@ -37,6 +38,8 @@ _READING = """To find something to tap, prefer phone_list_elements_on_screen (vi
 
 _IPHONE = """A cloud iPhone that has been left alone can be asleep (a black screenshot), on its lock screen or showing the StandBy clock. Taps, typing and app launches then do nothing or are refused. phone_wake brings it back. These phones are set up with no passcode, so never ask the user for one. phone_open_url opens an https link in an iPhone's browser whole, with no typing: use it for a long link or a sign-in link. phone_set_orientation turns an iPhone to portrait or to either landscape; the screen size and every coordinate change with it, so read the screen again afterwards."""
 
+_IMESSAGE = """A cloud iPhone can send and read iMessages through the API, with no tapping or typing on its screen, once Phone Harness has switched iMessage on for that phone and phone_set_up_imessage has been run on it once (a send says when either is still to do). phone_send_imessage sends plain text to one phone number or email address, and its result gives the status the API reported: only `delivered` is a delivery; `sent` is not a failure and may well have been delivered, so it is never sent again to make sure; and after `unknown` the message must not be sent again blindly. phone_list_imessages reads the phone's messages, which is how to see a reply; a reply with no space, Latin vowel or digit in its text (a lone "k", an emoji, a picture, or text in Chinese, Japanese or Thai, which are written without spaces) never arrives, so one missing reply does not mean that nobody answered. These three do not take a running phone's id: their `device` is the iPhone's device_id from phone_list_available_devices (an id like iph-0a1b2c3d4e). A send or a setup starts a session on the iPhone if none is running, and says so. It also takes the phone's screen for a few seconds and leaves it on the Home Screen, so do not use other tools on that iPhone until it returns."""
+
 _RESERVING = """An account that has no cloud iPhone yet, or needs more of them, reserves them with a $20 per phone refundable deposit. phone_reserve returns a quote, which is authoritative, and a Stripe Checkout link. Reservations are for iPhones only (with or without eSIM). Cloud Android emulators are on the $20 plan and are not reserved. The iPhone prices above are the standard ones: a customer's first phone is at the intro price, so tell the user what the quote from phone_reserve says, not a price from memory. Give the link to the user: only a person can pay it, no tool here pays, and nothing is reserved until they do. Places in the queue go in the order deposits were paid, and nothing moves one up. phone_list_reservations shows each reservation's status and place; the website has no list of reservations, so that tool is the list. phone_cancel_reservation gives a place up, and the deposit still held goes back automatically to the card that paid; it needs confirm=true, which is the user's yes, so ask first. When a phone is handed over, its deposit becomes a credit on the first bill and is no longer refundable. An account can have five unpaid reservations an hour, and cancelling one does not free a place."""
 
 # ChatGPT operates the account's available phones and gives no acquisition path.
@@ -46,11 +49,12 @@ _DRIVE_START = """Start with phone_list_available_devices. If a phone is running
 _DRIVE_START_DESCRIPTION = """Start a phone available on the signed-in account and wait until it is ready; returns its device id. With nothing named, the account's default available phone starts. `platform` and `kind` go together (android/emulator or ios/device). `device_id` is an id from phone_list_available_devices. `minutes` (default 30) is how long the session runs. Stop it with phone_stop_device when done."""
 _DRIVE_STOP_DESCRIPTION = "End a running phone session. Anything not saved on the phone is lost."
 
-INSTRUCTIONS = "\n\n".join([_INTRO, _START + _PRICES + _STOP, _READING, _IPHONE, _RESERVING])
+INSTRUCTIONS = "\n\n".join([_INTRO, _START + _PRICES + _STOP, _READING, _IPHONE, _IMESSAGE, _RESERVING])
 
 # For a directory whose rules bar a plugin from selling subscriptions or
 # linking to a checkout (ChatGPT's plugin directory): the same server with
-# no prices and no reservation tools. See `build_server(reservations=False)`.
+# no prices and no reservation tools. It drives phones and nothing else, so it
+# has no iMessage tools either. See `build_server(reservations=False)`.
 DRIVE_ONLY_INSTRUCTIONS = "\n\n".join([_INTRO, _DRIVE_START + _STOP, _READING, _IPHONE, _ACCOUNT_PHONES])
 
 # Every tool states all three hints, because a directory review reads a
@@ -337,8 +341,9 @@ def build_server(*, cloud_for, allow_files: bool, auth=None, token_verifier=None
                  reservations: bool = True) -> MCPServer:
     """`cloud_for(ctx)` yields the signed-in `Cloud` for one tool call.
     `allow_files` adds the tool that writes to this machine's disk: stdio only.
-    `reservations=False` exposes only phone operations, with neutral account
-    availability copy in instructions, tool descriptions, results and errors."""
+    `reservations=False` exposes only phone operations (no reservation tools
+    and no iMessage tools), with neutral account availability copy in
+    instructions, tool descriptions, results and errors."""
     server = MCPServer(name="phone-harness", title="Phone Harness", version=__version__,
                        instructions=INSTRUCTIONS if reservations else DRIVE_ONLY_INSTRUCTIONS,
                        website_url="https://phone-harness.com",
@@ -387,38 +392,8 @@ def build_server(*, cloud_for, allow_files: bool, auth=None, token_verifier=None
         if platform:
             body["platform"] = platform
             body["kind"] = kind
-        session = await _thread(ph.start, body)
+        session = await start_and_wait(ph, body, ctx)
         sid = session["id"]
-        started = time.monotonic()
-        shown = None
-        while session.get("state") != "ready":
-            if session.get("state") in ("error", "closing"):
-                if not reservations:
-                    raise PhoneError("The phone did not start. phone_list_available_devices shows "
-                                     "the phones available on your account.")
-                raise PhoneError(f"The phone did not start: {session.get('error') or session['state']}")
-            elapsed = time.monotonic() - started
-            if elapsed >= READY_WAIT:
-                try:
-                    await _thread(ph.stop, sid)
-                except PhoneError:
-                    pass
-                raise PhoneError(f"Gave up after {READY_WAIT}s waiting for the phone; asked the service to end session {sid}.")
-            progress = session.get("progress") or {}
-            phase = progress.get("phase") or "provisioning"
-            if progress.get("queue_position"):
-                phase += f", position {progress['queue_position']} in the queue"
-            if not reservations:
-                # Progress is service-authored copy too; do not relay an upsell.
-                phase = "Starting the phone."
-            if phase != shown:
-                shown = phase
-                try:
-                    await ctx.report_progress(elapsed, READY_WAIT, phase)
-                except Exception:   # a client without a progress token
-                    pass
-            await anyio.sleep(2)
-            session = await _thread(ph.session, sid)
         screen = session.get("screen")
         size = f" Screen {screen['w']}x{screen['h']}." if isinstance(screen, dict) and screen.get("w") else ""
         left = minutes_left(session)
@@ -630,6 +605,11 @@ def build_server(*, cloud_for, allow_files: bool, auth=None, token_verifier=None
                 raise PhoneError(NO_FOREGROUND) from None
             raise
         return f"Foreground app: {current}" if current else "No app is in the foreground; the phone is on its home screen."
+
+    # --- iMessage on a cloud iPhone -----------------------------------------------
+
+    if reservations:        # not on the endpoint that only drives phones
+        register_imessages(server, cloud_for)
 
     # --- reserving phones the account does not have yet -------------------------
 

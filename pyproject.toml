@@ -1,6 +1,6 @@
 [project]
 name = "phone-harness-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "Connect AI agents to real iPhones and Android emulators"
 readme = "README.md"
 license = "MIT"

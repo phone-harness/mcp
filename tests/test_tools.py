@@ -23,6 +23,8 @@ EXPECTED_TOOLS |= {"phone_reserve", "phone_list_reservations", "phone_cancel_res
 EXPECTED_TOOLS |= {"phone_wake", "phone_open_url"}
 # Turning an iPhone that lies flat in a rack (PHO-337).
 EXPECTED_TOOLS |= {"phone_set_orientation"}
+# Sending an iMessage from a cloud iPhone, reading its messages, and setting the phone up for both (PHO-483).
+EXPECTED_TOOLS |= {"phone_send_imessage", "phone_list_imessages", "phone_set_up_imessage"}
 
 
 async def test_tool_names_follow_mobile_mcp(api):

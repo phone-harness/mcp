@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+- Three tools for iMessage on a cloud iPhone: `phone_send_imessage`,
+  `phone_list_imessages` and `phone_set_up_imessage`. Phone Harness switches
+  iMessage on for a phone and puts on it what it needs (three shortcuts and
+  an automation); until it has, a send and a setup say so.
+  `phone_send_imessage` sends plain text to one phone number or email address
+  and gives the message's id and the status the API reported: `delivered`,
+  `sent`, `failed` with its reason, `unknown`, or `queued` and `sending` for a
+  send that is not over. Only `delivered` is called a delivery. `sent` is not
+  a failure, and its result says not to send the message again to make sure;
+  `unknown` says not to send it again blindly. Each call carries a new
+  `Idempotency-Key`, so a request tried again inside a call cannot send twice:
+  a busy phone is asked again for a few seconds, a service with too many
+  sends in flight once more after the wait it names, and an answer that never
+  came once more. When the phone is still at it then, the result says that
+  the send is still going, and not that it failed. A cap is never tried
+  again; the error names it and says when it ends.
+  `phone_list_imessages` reads the phone's messages, newest first, by
+  `direction` and `since`. It is how an agent in a chat reads a reply, because
+  a chat cannot receive the API's webhook. The phone's own message coming back
+  is marked `own`, and a message cut at 16,000 characters is marked. A message
+  arrives only when its text holds a space, a Latin vowel or a digit (so not a
+  lone "k", an emoji, or text in Chinese, Japanese or Thai, which are written
+  without spaces), and an empty list says so. With iMessage switched off for a
+  phone, the list is empty and not an error.
+  `phone_set_up_imessage` has the phone run PH Setup, which pairs it with the
+  service. A phone needs it once, a send to one that has not had it says to
+  call it, and nothing runs it unasked. When the phone does not finish, the
+  error gives the API's own sentence about why.
+  All three take the iPhone's `device_id` as `device`, not a running phone's
+  id. A send and a setup need a session on the iPhone: when none is running,
+  the tool starts one the way `phone_start_device` does, asks once more, and
+  says that the session is still running.
+  No error and no log line carries who a message is for, what it says or its
+  id. The `/chatgpt` endpoint has none of the three. Against an API from
+  before iMessage, each says so and sends nothing.
 - The hosted server has a second endpoint, `/chatgpt`, for ChatGPT's plugin
   directory, whose rules bar a plugin from selling subscriptions or linking to
   a checkout. It drives the same phones and has no reservation tools and no
