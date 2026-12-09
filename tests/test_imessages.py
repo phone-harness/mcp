@@ -361,6 +361,9 @@ async def test_a_send_that_cannot_be_right_never_leaves(api, args, says):
                                      "send again.")]),
     ("failed", "phone_needs_update", ["Status: failed (phone_needs_update).", "too old to send",
                                       "tell the user to ask Phone Harness to update it"]),
+    ("failed", "unreadable", ["Status: failed (unreadable).",
+                              "could not read the message back to hand it to the phone, so nothing was sent",
+                              "Send it again, and tell the user if it fails again."]),
     # A reason this server has no sentence for is still a failure, named in the API's word.
     ("failed", "recipient_blocked_us", ["Status: failed (recipient_blocked_us). The message did not go."]),
     ("failed", None, ["Status: failed, and the API gave no reason. The message did not go."]),

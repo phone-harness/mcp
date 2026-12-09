@@ -123,6 +123,8 @@ REASONS = {
                          "then send again."),
     "phone_needs_update": ("The software on the phone's host is too old to send, so trying again will not help: "
                            "tell the user to ask Phone Harness to update it."),
+    "unreadable": ("Phone Harness could not read the message back to hand it to the phone, so nothing was sent. "
+                   "Send it again, and tell the user if it fails again."),
 }
 PAUSES = "Five failed sends in a row pause iMessage on the phone, so do not keep trying."
 # A refusal, by the API's `code`: what is wrong and what to do. See `refusal`.
