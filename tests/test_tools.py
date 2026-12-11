@@ -25,9 +25,10 @@ EXPECTED_TOOLS |= {"phone_wake", "phone_open_url"}
 EXPECTED_TOOLS |= {"phone_set_orientation"}
 # Sending an iMessage from a cloud iPhone, reading its messages, and setting the phone up for both (PHO-483).
 EXPECTED_TOOLS |= {"phone_send_imessage", "phone_list_imessages", "phone_set_up_imessage"}
-# Where iMessage stands on a phone, asking for it, and the webhook that posts what arrives (PHO-483, launch).
+# Where iMessage stands on a phone, asking for it, the webhook that posts what arrives, and waiting for a
+# message (PHO-483, launch).
 EXPECTED_TOOLS |= {"phone_get_imessage_status", "phone_request_imessage", "phone_set_imessage_webhook",
-                   "phone_rotate_imessage_webhook_secret", "phone_test_imessage_webhook"}
+                   "phone_rotate_imessage_webhook_secret", "phone_test_imessage_webhook", "phone_wait_for_imessages"}
 
 
 async def test_tool_names_follow_mobile_mcp(api):

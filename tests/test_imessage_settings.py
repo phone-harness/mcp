@@ -72,7 +72,7 @@ def logged(caplog):
 async def test_five_more_tools_and_what_each_one_says_it_does(api):
     async with connected(stdio_server(api)) as s:
         tools = {t.name: t for t in (await s.list_tools()).tools}
-    status, request, webhook, rotate, test = (tools[name] for name in SETTINGS)
+    status, request, webhook, rotate, test = (tools[name] for name in SETTINGS[:5])
     assert [t.title for t in (status, request, webhook, rotate, test)] == [
         "iMessage status", "Request iMessage", "Set the iMessage webhook", "Rotate the webhook secret",
         "Test the iMessage webhook"]
@@ -115,8 +115,8 @@ async def test_the_list_says_how_to_wait_for_a_one_time_code(api):
     said = reader.description
     assert ("To wait for a reply or a one-time code, keep the newest created_at seen (a send's result gives one; "
             'otherwise call this once with direction="inbound" and limit=1), then call this every few seconds with '
-            'direction="inbound" and since set to it (left out when there was none) until the message is listed.'
-            ) in said
+            'direction="inbound" and since set to it (left out when there was none) until the message is listed; '
+            "phone_wait_for_imessages does that waiting in one call.") in said
     assert "A one-time code arrives, since it has digits. This is iMessage only: do not count on an SMS arriving." in said
     assert "`cursor` is what a result gives when older messages were left out: pass it back" in said
     assert reader.input_schema["properties"]["cursor"]["anyOf"][0] == {"type": "string"}

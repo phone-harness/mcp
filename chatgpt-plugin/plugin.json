@@ -24,7 +24,7 @@
       "interface": {
         "displayName": "Phone Harness",
         "shortDescription": "Give ChatGPT a real phone",
-        "longDescription": "Phone Harness connects ChatGPT to a cloud phone on your own Phone Harness account: a real iPhone or an Android emulator. ChatGPT can start a phone, read what is on the screen, tap, type, swipe, open apps and links, and stop the phone when the task is done. Use it to test your own mobile app on a real device, check how a flow looks on a phone, or carry out a task on your cloud phone while you watch. On a cloud iPhone with iMessage switched on, ChatGPT can also read the iMessages that arrive, such as a one-time code, see where iMessage stands on the phone, and ask Phone Harness to switch it on; it does not send messages. You need a Phone Harness account, and ChatGPT only reaches the phones on the account you sign in with.",
+        "longDescription": "Phone Harness connects ChatGPT to a cloud phone on your own Phone Harness account: a real iPhone or an Android emulator. ChatGPT can start a phone, read what is on the screen, tap, type, swipe, open apps and links, and stop the phone when the task is done. Use it to test your own mobile app on a real device, check how a flow looks on a phone, or carry out a task on your cloud phone while you watch. On a cloud iPhone with iMessage switched on, ChatGPT can also read the iMessages that arrive or wait for the next one, such as a one-time code, see where iMessage stands on the phone, and ask Phone Harness to switch it on; it does not send messages. You need a Phone Harness account, and ChatGPT only reaches the phones on the account you sign in with.",
         "developerName": "Phone Harness",
         "category": "Developer Tools",
         "capabilities": [
@@ -100,7 +100,7 @@
         "commerce_description": "The plugin only operates phones already available on the user's signed-in Phone Harness account."
       },
       "publication": {
-        "release_notes": "Reads the iMessages that arrive on a cloud iPhone, such as a one-time code, shows where iMessage stands on a phone, and asks Phone Harness to switch iMessage on for one."
+        "release_notes": "Reads the iMessages that arrive on a cloud iPhone and waits for the next one, such as a one-time code, shows where iMessage stands on a phone, and asks Phone Harness to switch iMessage on for one."
       }
     }
   }
