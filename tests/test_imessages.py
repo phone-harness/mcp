@@ -159,7 +159,8 @@ async def test_three_tools_to_send_to_read_and_to_set_a_phone_up(api):
             "showed Delivered under it.") in said
     assert "after `unknown`, do not send it again blindly" in said
     assert "starts one, says so, and leaves it running: stop it with phone_stop_device" in said
-    assert "no SMS fallback" in said and "only when the user has asked" in said
+    assert "goes as a text message (SMS or RCS) instead, and an SMS stays `sent`" in said
+    assert "no SMS fallback" not in said and "only when the user has asked" in said
     assert ("A send takes the phone's screen for a few seconds: do not use other phone tools on that iPhone until it "
             "returns.") in said
     assert "phone_set_up_imessage has to be run on it once" in said
@@ -370,7 +371,7 @@ async def test_a_send_that_cannot_be_right_never_leaves(api, args, says):
                        "look at the conversation in Messages on the phone's screen, or ask the user"]),
     ("failed", "not_imessage", ["Status: failed (not_imessage). The message did not go.",
                                 ('Messages showed "Not Delivered", and the conversation is a text-message one: the '
-                                 "recipient is not on iMessage."), "There is no SMS fallback"]),
+                                 "recipient is not on iMessage"), "a phone with no eSIM line cannot"]),
     ("failed", "not_delivered", ["Status: failed (not_delivered). The message did not go.",
                                  'Messages showed "Not Delivered" under the message',
                                  "Check the number or address with the user"]),
