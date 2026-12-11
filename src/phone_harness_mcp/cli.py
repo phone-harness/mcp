@@ -1,6 +1,8 @@
 """`phone-harness-mcp`: stdio for a local client, `--port` for a hosted server.
 
     uvx phone-harness-mcp                      # stdio; signs in as this machine
+    uvx phone-harness-mcp --channel            # stdio, and each iMessage that
+                                               # arrives pushed into Claude Code
     phone-harness-mcp --port 8000              # streamable HTTP at /mcp; each
                                                # request brings its own bearer
 
@@ -172,12 +174,24 @@ def build_http_app(*, api: str | None, mcp_path: str, host: str, allowed_hosts: 
                    "prices, for a directory whose rules bar a plugin from selling. Off by default.")
 @click.option("--stateful", is_flag=True, help="HTTP mode: keep one MCP session per client instead of answering "
               "each request on its own.")
+@click.option("--channel", is_flag=True,
+              help="stdio mode: also push each iMessage that arrives on the account's cloud iPhones into a Claude "
+                   "Code session, as a channel. Channels are a Claude Code research preview: see the README.")
 def main(api_key, api_url, port, host, mcp_path, allowed_hosts, allowed_origins, public_url, oauth_issuer,
-         oauth_scope, drive_path, stateful):
+         oauth_scope, drive_path, stateful, channel):
     """MCP server for Phone Harness Cloud: drive a real iPhone or an Android emulator from any MCP client."""
+    if channel and port is not None:
+        raise click.UsageError("--channel is for stdio: a channel is a process Claude Code starts on this machine.")
     api = (api_url or globals()["api_url"]()).rstrip("/")
     if port is None:
-        server = build_server(cloud_for=stdio_cloud(local_credentials(api_key), api), allow_files=True)
+        cloud_for = stdio_cloud(local_credentials(api_key), api)
+        server = build_server(cloud_for=cloud_for, allow_files=True, channel=channel)
+        if channel:
+            import anyio
+
+            from .channel import serve
+            anyio.run(serve, server, cloud_for(None))
+            return
         server.run("stdio")
         return
     if api_key:
