@@ -6,7 +6,7 @@ checks who owns the hostname with a token at a well-known URL. The hosted
 server answers with a second endpoint that has no reservation tools and names
 no price; the endpoint everyone else uses is unchanged.
 
-Of the iMessage tools, that second endpoint has the three that read and ask
+Of the iMessage tools, that second endpoint has the four that read and ask
 for iMessage (`READING_MESSAGES`): it sends nothing, sets no phone up, and
 leaves the webhook to the account.
 """
@@ -34,7 +34,8 @@ pytestmark = pytest.mark.anyio
 
 RESERVING = {"phone_reserve", "phone_list_reservations", "phone_cancel_reservation"}
 # The iMessage tools that the endpoint that only drives phones has, and those it leaves out.
-READING_MESSAGES = {"phone_list_imessages", "phone_get_imessage_status", "phone_request_imessage"}
+READING_MESSAGES = {"phone_list_imessages", "phone_get_imessage_status", "phone_request_imessage",
+                    "phone_wait_for_imessages"}
 MESSAGING = {"phone_send_imessage", "phone_set_up_imessage", "phone_set_imessage_webhook",
              "phone_rotate_imessage_webhook_secret", "phone_test_imessage_webhook"}
 # What the endpoint that only drives phones leaves out.
@@ -117,7 +118,7 @@ async def test_what_touches_the_screen_is_open_world(api):
     for name in ("phone_take_screenshot", "phone_list_elements_on_screen", "phone_click_on_screen_at_coordinates",
                  "phone_type_keys", "phone_open_url", "phone_launch_app",
                  # A message goes to, or comes from, anyone with a phone number or an address.
-                 "phone_send_imessage", "phone_list_imessages",
+                 "phone_send_imessage", "phone_list_imessages", "phone_wait_for_imessages",
                  # and a webhook posts it on to any address on the internet.
                  "phone_set_imessage_webhook", "phone_test_imessage_webhook"):
         assert by_name[name].open_world_hint is True, name
