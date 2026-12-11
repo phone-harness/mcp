@@ -4,8 +4,8 @@ Claude Code session as a channel event. Channels are a Claude Code research prev
 A channel is a local MCP server that Claude Code starts over stdio. It declares the `claude/channel` capability and
 sends `notifications/claude/channel`, and each of those shows in the session as a <channel> tag with the event's text
 inside it. Phone Harness Cloud does not push to a process on this machine, so this reads the inbound messages of each
-iPhone that has iMessage on every few seconds, as phone_wait_for_imessages does. It sends one event for each message
-that arrived after the server started. Every tool works as it does without `--channel`.
+iPhone that has iMessage on every few seconds (phone_wait_for_imessages has the API hold its read instead). It sends
+one event for each message that arrived after the server started. Every tool works as it does without `--channel`.
 
 Claude Code does not register a channel that speaks MCP 2026-07-28, so this serves the handshake protocol only:
 what `Server.run` does, with the capability declared and the events sent on the same connection.
