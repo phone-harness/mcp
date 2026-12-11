@@ -259,10 +259,10 @@ async def test_lock_and_unsupported_errors_keep_their_meaning(api):
     no_commerce(unsupported)
 
 
-def test_plugin_102_package_text_contains_no_commerce_copy():
+def test_plugin_110_package_text_contains_no_commerce_copy():
     package = Path(__file__).resolve().parents[1] / "chatgpt-plugin"
     plugin = json.loads((package / "plugin.json").read_text())
-    assert plugin["version"] == "1.0.2"
+    assert plugin["version"] == "1.1.0"
     assert plugin["extensions"]["com.openai"]["review"]["commerce"] is False
     connection = json.loads((package / "mcp.json").read_text())
     assert connection["mcpServers"]["phone-harness"]["url"] == "https://mcp.phone-harness.com/chatgpt"

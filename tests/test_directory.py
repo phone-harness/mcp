@@ -6,8 +6,9 @@ checks who owns the hostname with a token at a well-known URL. The hosted
 server answers with a second endpoint that has no reservation tools and names
 no price; the endpoint everyone else uses is unchanged.
 
-That second endpoint drives phones and does nothing else, so the iMessage
-tools are not on it either.
+Of the iMessage tools, that second endpoint has the three that read and ask
+for iMessage (`READING_MESSAGES`): it sends nothing, sets no phone up, and
+leaves the webhook to the account.
 """
 import contextlib
 import importlib
@@ -32,7 +33,10 @@ from support import connected, stdio_server
 pytestmark = pytest.mark.anyio
 
 RESERVING = {"phone_reserve", "phone_list_reservations", "phone_cancel_reservation"}
-MESSAGING = {"phone_send_imessage", "phone_list_imessages", "phone_set_up_imessage"}
+# The iMessage tools that the endpoint that only drives phones has, and those it leaves out.
+READING_MESSAGES = {"phone_list_imessages", "phone_get_imessage_status", "phone_request_imessage"}
+MESSAGING = {"phone_send_imessage", "phone_set_up_imessage", "phone_set_imessage_webhook",
+             "phone_rotate_imessage_webhook_secret", "phone_test_imessage_webhook"}
 # What the endpoint that only drives phones leaves out.
 NOT_DRIVING = RESERVING | MESSAGING
 TOKEN = "challenge-token_123"
@@ -113,12 +117,16 @@ async def test_what_touches_the_screen_is_open_world(api):
     for name in ("phone_take_screenshot", "phone_list_elements_on_screen", "phone_click_on_screen_at_coordinates",
                  "phone_type_keys", "phone_open_url", "phone_launch_app",
                  # A message goes to, or comes from, anyone with a phone number or an address.
-                 "phone_send_imessage", "phone_list_imessages"):
+                 "phone_send_imessage", "phone_list_imessages",
+                 # and a webhook posts it on to any address on the internet.
+                 "phone_set_imessage_webhook", "phone_test_imessage_webhook"):
         assert by_name[name].open_world_hint is True, name
     for name in ("phone_list_available_devices", "phone_start_device", "phone_stop_device", "phone_get_screen_size",
                  "phone_wake", "phone_reserve",
-                 # Pairing a phone with the service is between the two of them.
-                 "phone_set_up_imessage"):
+                 # Pairing a phone with the service is between the two of them, and so are its status, a
+                 # request to switch iMessage on, and a new signing secret.
+                 "phone_set_up_imessage", "phone_get_imessage_status", "phone_request_imessage",
+                 "phone_rotate_imessage_webhook_secret"):
         assert by_name[name].open_world_hint is False, name
 
 
@@ -130,7 +138,7 @@ async def test_without_reservations_nothing_is_sold(api):
         every = {t.name for t in (await s.list_tools()).tools}
     async with connected(plain) as s:
         hello_names = {t.name for t in (await s.list_tools()).tools}
-    assert NOT_DRIVING <= every
+    assert NOT_DRIVING <= every and READING_MESSAGES <= hello_names
     assert hello_names == every - NOT_DRIVING
 
 
@@ -150,7 +158,8 @@ async def test_the_second_endpoint_drives_phones_and_sells_nothing(api):
     assert NOT_DRIVING <= main_tools and "phone_reserve" in main_words
     assert plain_tools == main_tools - NOT_DRIVING
     assert plain_words == DRIVE_ONLY_INSTRUCTIONS and main_words == INSTRUCTIONS
-    assert "phone_send_imessage" in main_words and "iMessage" not in plain_words
+    assert "phone_send_imessage" in main_words and "phone_send_imessage" not in plain_words
+    assert READING_MESSAGES <= plain_tools and "phone_list_imessages" in plain_words
 
 
 def test_both_endpoints_want_a_bearer_and_the_rest_is_open(api):
@@ -251,8 +260,8 @@ async def test_vercel_serves_the_chatgpt_endpoint_by_default(vercel):
         with pytest.raises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(f"{base}/.well-known/openai-apps-challenge", timeout=5)
         assert e.value.code == 404
-    assert NOT_DRIVING <= main_tools and not (NOT_DRIVING & plain_tools)
-    assert "$" not in words and "iMessage" not in words
+    assert NOT_DRIVING <= main_tools and not (NOT_DRIVING & plain_tools) and READING_MESSAGES <= plain_tools
+    assert "$" not in words and "phone_send_imessage" not in words and "phone_get_imessage_status" in words
 
 
 def test_vercel_serves_the_challenge_from_the_environment(vercel):

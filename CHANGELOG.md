@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- iMessage for every customer (0.3.0). Phone Harness switches iMessage on per
+  phone, on request, free of charge, and five tools go with that:
+  `phone_get_imessage_status` says where iMessage stands on an iPhone (its
+  state and what can be done next, a request that is waiting, who recipients
+  see messages come from: the phone's number when it has an eSIM line,
+  otherwise its Apple Account's email address), its webhook without the
+  secret, its sending limits and how long messages are kept.
+  `phone_request_imessage` asks Phone Harness to switch it on, with an
+  optional note; asking again while a request waits changes nothing, and a
+  phone that is on already is said to be. `phone_set_imessage_webhook` sets
+  where each message that arrives is posted (an empty or null `url` removes
+  it), and `phone_rotate_imessage_webhook_secret` makes a new signing secret:
+  each shows a secret it made once, and says it will not be shown again.
+  `phone_test_imessage_webhook` sends one signed test event and says whether
+  it was delivered, the receiver's HTTP status, why not, and how long it took.
+  The three webhook tools call the account's routes, which Phone Harness
+  Cloud refuses to a sign-in that may only drive phones (the hosted server's
+  own, `scope_limited`); the tool then says that webhooks are managed from the
+  dashboard, the CLI, or this server used with an API key.
+  `phone_list_imessages` takes the API's `cursor` to list older messages, and
+  says how an agent waits for a reply or a one-time code: call it again with
+  `since` set to the newest `created_at` it has seen. Fields the API adds to a
+  message or a status later are passed on as it gave them.
+  `phone_send_imessage` takes `wait_for_delivery` in place of `wait_seconds`:
+  a send returns once the phone has handed the message to Messages, with
+  status `sent`, and its delivery shows later in `phone_list_imessages`;
+  `wait_for_delivery=true` waits for the delivery, for up to 30 seconds. The
+  `/chatgpt` endpoint now has `phone_list_imessages`,
+  `phone_get_imessage_status` and `phone_request_imessage`, in words of their
+  own; it still has no tool to send, to set a phone up or to manage a
+  webhook. No error and no log line carries a webhook's address, a signing
+  secret, a request's note or a cursor.
 - Three tools for iMessage on a cloud iPhone: `phone_send_imessage`,
   `phone_list_imessages` and `phone_set_up_imessage`. Phone Harness switches
   iMessage on for a phone and puts on it what it needs (three shortcuts and

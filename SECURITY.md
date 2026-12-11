@@ -27,4 +27,6 @@ header is checked (DNS-rebinding protection). Terminate TLS in front of it.
 Screenshots and on-screen text are personal data; the server does not log
 them, and your proxy should not log request bodies. The same goes for who an
 iMessage is for and what it says: they are in a request's body, and in no
-error or log line of the server's.
+error or log line of the server's. So are a webhook's address and a request's
+note. A webhook's signing secret is in the body of one response, the one
+that made it: your proxy should not log response bodies either.

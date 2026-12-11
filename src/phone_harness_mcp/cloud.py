@@ -184,6 +184,11 @@ class Cloud:
     def request(self, method: str, path: str, body=None, timeout: float | None = None,
                 headers: dict | None = None) -> dict:
         """`headers` adds to a request (an `Idempotency-Key`); it never replaces the bearer."""
+        return self.exchange(method, path, body, timeout, headers)[1]
+
+    def exchange(self, method: str, path: str, body=None, timeout: float | None = None,
+                 headers: dict | None = None) -> tuple[int, dict]:
+        """As `request`, with the HTTP status of the answer: for a route where 200 and 202 say different things."""
         token = self.credentials.token()
         try:
             return self._send(method, path, body, token, timeout, headers)
@@ -207,7 +212,7 @@ class Cloud:
         req = urllib.request.Request(self.url + path, data=data, method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
-                raw = r.read()
+                status, raw = r.status, r.read()
         except urllib.error.HTTPError as e:
             raw = e.read()
             try:
@@ -220,8 +225,8 @@ class Cloud:
         except OSError as e:
             raise Unreachable(f"could not reach {self.url}: {e}") from None
         if not raw.strip():
-            return {}
+            return status, {}
         try:
-            return json.loads(raw)
+            return status, json.loads(raw)
         except ValueError:
             raise CloudError(502, {"error": "the API answered with something that is not JSON"}) from None
