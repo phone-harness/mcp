@@ -40,6 +40,14 @@ that may only drive phones: the settings and the test event are the account's,
 and refuse it with `scope_limited`, and its status shows only the webhook's
 host. A test event goes nowhere: `.webhook_test` is what it came to. Set
 `.imessage_launch` False for an API from before the launch.
+
+A read of the history can be held (`wait`, phone-cloud's long-poll for
+PHO-483): it is answered at once when a message newer than `since` is there,
+and otherwise held until one arrives or `wait` seconds are up. Its page is the
+oldest of those messages, newest first, with `next_since`. How a held read
+passes its time is the test's: `.pass_time(seconds, arrived)` (unset, it is
+answered at once). Set `.imessage_holds` False for an API from before held
+reads, which refuses `wait` as it refuses any parameter a read does not take.
 """
 from __future__ import annotations
 
@@ -123,7 +131,13 @@ IMESSAGE_REFUSALS = {
     "no_webhook": (409, "This phone has no webhook."),
     "bad_webhook_url": (400, "The webhook URL must be https, on a public host, with no user name or password."),
     "scope_limited": (403, "this sign-in can drive phones, not manage the account; use the dashboard or an API key"),
+    "too_many_waits": (429, "Too many reads are waiting at once. Try again in a moment."),
 }
+# What a read with a parameter it does not take is refused with: the parameters it takes. An API from before held
+# reads does not take `wait`, and says so in these words.
+OLD_QUERY = "the query may hold limit, cursor, direction and since"
+HELD_QUERY = "the query may hold limit, cursor, direction, since and wait"
+MAX_HOLD = 30           # the longest a read is held, in seconds
 # What a send answers for an iPhone in each state other than `ready`. A setup
 # answers the first and the last of them too. Reading answers only the last: a
 # phone with the switch off reads as empty, and one that is paused, or not set
@@ -154,8 +168,11 @@ def refusal(code, **fields):
     """An iMessage refusal as the API words it, as (status, body, headers): the
     body is `error`, `code`, and whatever fields that code carries. A cap and a
     service with too many sends in flight say when to come back, in the body
-    and in a `Retry-After` header. A test can put one in `.imessage_answers`."""
+    and in a `Retry-After` header. Too many held reads at once says it in the
+    header only. A test can put one in `.imessage_answers`."""
     status, sentence = IMESSAGE_REFUSALS[code]
+    if code == "too_many_waits":
+        return status, {"error": sentence, "code": code, **fields}, {"Retry-After": "2"}
     if code == "imessage_busy":
         fields.setdefault("retry_after_seconds", 2)
     after = fields.get("retry_after_seconds")
@@ -306,6 +323,8 @@ class FakeCloud:
         self.webhooks = {}            # device_id -> {"url", "secret"}
         self.webhook_test = dict(DELIVERED)     # what the next test event comes to
         self._secrets = 0             # how many signing secrets were made
+        self.imessage_holds = True    # False: an API from before held reads, which refuses `wait`
+        self.pass_time = None         # set: `pass_time(seconds, arrived)`, how a held read waits; unset, it does not
 
     # --- lifecycle --------------------------------------------------------------
 
@@ -965,23 +984,52 @@ class FakeCloud:
         state = self.imessage_state[device]
         if state == "unavailable":
             raise _Reply(*refusal(IMESSAGE_STATES[state]))
-        if set(query) - {"limit", "cursor", "direction", "since"}:
-            raise _Reply(*refusal("bad_request"))
+        taken = {"limit", "cursor", "direction", "since"} | ({"wait"} if self.imessage_holds else set())
+        if set(query) - taken:
+            raise _Reply(400, {"error": HELD_QUERY if self.imessage_holds else OLD_QUERY, "code": "bad_request"})
         direction = query.get("direction")
         try:
             limit = int(query.get("limit", 50))
             since = float(query["since"]) if "since" in query else None
             start = int(query.get("cursor", "0"))
+            wait = float(query["wait"]) if "wait" in query else None
         except ValueError:
             raise _Reply(*refusal("bad_request")) from None
         if not 1 <= limit <= 100 or start < 0 or direction not in (None, "inbound", "outbound"):
             raise _Reply(*refusal("bad_request"))
+        if wait is not None:
+            if "cursor" in query or not 0 <= wait <= MAX_HOLD:
+                raise _Reply(400, {"error": "wait is 0 to 30 seconds, and a read that waits takes no cursor",
+                                   "code": "bad_request"})
+            return self.imessage_held(device, state, direction, limit, since, wait)
         # With the switch off the history is an empty list, and not an error.
         rows = [m for m in self.messages if m["device_id"] == device and state != "not_enabled"
                 and direction in (None, m["direction"]) and (since is None or m["created_at"] > since)]
         rows.sort(key=lambda m: m["created_at"], reverse=True)
         more = start + limit < len(rows)
         return 200, {"messages": rows[start:start + limit], "next_cursor": str(start + limit) if more else None}, None
+
+    def imessage_held(self, device, state, direction, limit, since, wait):
+        """A read that waits: answered at once when a message newer than `since` is there, and otherwise held until
+        one arrives or `wait` seconds are up. The page is the oldest `limit` of them, newest first, and `next_since`
+        is the newest created_at in it, or the `since` used when it is empty. Without `since`, the read starts after
+        the newest message there now (none, in an empty history)."""
+        def matching():
+            # With the switch off the history is an empty list, and not an error.
+            return [m for m in self.messages if m["device_id"] == device and state != "not_enabled"
+                    and direction in (None, m["direction"])]
+
+        if since is None:
+            since = max((m["created_at"] for m in matching()), default=None)
+
+        def newer():
+            return [m for m in matching() if since is None or m["created_at"] > since]
+
+        if not newer() and wait and self.pass_time:
+            self.pass_time(wait, lambda: bool(newer()))
+        rows = sorted(newer(), key=lambda m: m["created_at"])[:limit][::-1]
+        return 200, {"messages": rows, "next_cursor": None,
+                     "next_since": rows[0]["created_at"] if rows else since}, None
 
     def _message(self, device, **fields):
         at, self._clock = self._clock, round(self._clock + 10, 2)
