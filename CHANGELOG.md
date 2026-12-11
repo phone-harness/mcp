@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `--channel` (stdio only) also runs the server as a Claude Code channel, a
+  Claude Code research preview. Each iMessage that arrives on the account's
+  cloud iPhones after the server starts is pushed into the running session
+  as `notifications/claude/channel`, with the text as `content` and
+  `device_id`, `message_id` and `from` as `meta`. It reads each iPhone that
+  has iMessage on every 3 seconds, leaves out the phone's own messages, and
+  serves the MCP handshake protocol only, because Claude Code does not
+  register a channel that negotiates 2026-07-28. The README says how to
+  start Claude Code with it.
 - `phone_wait_for_imessages` waits for iMessages to arrive on a cloud iPhone:
   it looks at the history every 2 seconds and returns as soon as an inbound
   message newer than `since` is there, or an empty list after
