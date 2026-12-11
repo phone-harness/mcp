@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "phone-harness",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "description": "Connect ChatGPT to a cloud phone on your Phone Harness account: a real iPhone or an Android emulator.",
   "author": {
     "name": "Phone Harness",
@@ -24,14 +24,15 @@
       "interface": {
         "displayName": "Phone Harness",
         "shortDescription": "Give ChatGPT a real phone",
-        "longDescription": "Phone Harness connects ChatGPT to a cloud phone on your own Phone Harness account: a real iPhone or an Android emulator. ChatGPT can start a phone, read what is on the screen, tap, type, swipe, open apps and links, and stop the phone when the task is done. Use it to test your own mobile app on a real device, check how a flow looks on a phone, or carry out a task on your cloud phone while you watch. You need a Phone Harness account, and ChatGPT only reaches the phones on the account you sign in with.",
+        "longDescription": "Phone Harness connects ChatGPT to a cloud phone on your own Phone Harness account: a real iPhone or an Android emulator. ChatGPT can start a phone, read what is on the screen, tap, type, swipe, open apps and links, and stop the phone when the task is done. Use it to test your own mobile app on a real device, check how a flow looks on a phone, or carry out a task on your cloud phone while you watch. On a cloud iPhone with iMessage switched on, ChatGPT can also read the iMessages that arrive, such as a one-time code, see where iMessage stands on the phone, and ask Phone Harness to switch it on; it does not send messages. You need a Phone Harness account, and ChatGPT only reaches the phones on the account you sign in with.",
         "developerName": "Phone Harness",
         "category": "Developer Tools",
         "capabilities": [
           "Start and stop cloud phones",
           "Read the phone screen",
           "Tap, type and swipe",
-          "Open apps and links"
+          "Open apps and links",
+          "Read iMessages on a cloud iPhone"
         ],
         "websiteURL": "https://phone-harness.com",
         "supportURL": "https://phone-harness.com/docs/guides/mcp-server",
@@ -99,7 +100,7 @@
         "commerce_description": "The plugin only operates phones already available on the user's signed-in Phone Harness account."
       },
       "publication": {
-        "release_notes": "Clarifies account availability and messages for phones already available on the signed-in account."
+        "release_notes": "Reads the iMessages that arrive on a cloud iPhone, such as a one-time code, shows where iMessage stands on a phone, and asks Phone Harness to switch iMessage on for one."
       }
     }
   }

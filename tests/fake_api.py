@@ -21,14 +21,25 @@ PHO-483, v3): `POST` and `GET /me/devices/{device_id}/imessage/messages`,
 `POST /me/devices/{device_id}/imessage/setup`, and the `imessage` object each
 iPhone carries in `GET /me`. Nothing is sent to anyone: a send becomes a row
 in `.messages` with whatever `.imessage_outcome` says became of it, and five
-failed ones in a row pause the phone. A send asked for again under its key is
+failed ones in a row pause the phone. A send is answered once the phone has
+handed the message to Messages (`sent`, when how it went comes later), or
+with how it went when it asked to wait for that (`wait: "delivered"`). A send asked for again under its key is
 answered before anything else is looked at, with the message as it stands.
 With iMessage switched off for a phone, a send and a setup are refused and its
 history reads as empty. A message arrives only when its text holds a space, a
 Latin vowel or a digit (`arrives`). `.imessage_calls` keeps each request with
-its headers, body and query. The status, settings and webhook routes are not
-played. No error here repeats a recipient or a message's text, as the API's
-never do.
+its headers, body and query. No error here repeats a recipient or a message's
+text, as the API's never do.
+
+The launch of iMessage to every customer (phone-cloud's contract v1 for
+PHO-483) is played too: `GET` and `PUT /me/devices/{device_id}/imessage` (the
+status, and the settings: a webhook, its signing secret), `POST .../request`
+(asking Phone Harness to switch iMessage on) and `POST .../webhook/test`. The
+status carries `request` and `sender`. A token marked `limited` is a sign-in
+that may only drive phones: the settings and the test event are the account's,
+and refuse it with `scope_limited`, and its status shows only the webhook's
+host. A test event goes nowhere: `.webhook_test` is what it came to. Set
+`.imessage_launch` False for an API from before the launch.
 """
 from __future__ import annotations
 
@@ -98,7 +109,7 @@ IPHONE = "iph-a1b2c3"            # the account's iPhone, as `GET /me` lists it
 IMESSAGE_REFUSALS = {
     "bad_recipient": (400, "Send to one phone number or one email address."),
     "bad_text": (400, "A message is 1 to 4,000 characters of text."),
-    "bad_wait": (400, "wait_seconds is a number from 0 to 30."),
+    "bad_wait": (400, 'wait is "sent" or "delivered", or wait_seconds a number from 0 to 30, and not both.'),
     "bad_request": (400, "That request was not understood."),
     "imessage_not_enabled": (403, "iMessage is not switched on for this phone."),
     "imessage_needs_setup": (409, "iMessage is switched on for this phone, and setup has not been run on it yet."),
@@ -108,6 +119,10 @@ IMESSAGE_REFUSALS = {
     "rate_limited": (429, "This phone has reached one of its sending limits."),
     "imessage_unavailable": (503, "iMessage is closed right now."),
     "imessage_busy": (503, "Too many messages are being sent right now."),
+    "imessage_already_enabled": (409, "iMessage is already switched on for this phone."),
+    "no_webhook": (409, "This phone has no webhook."),
+    "bad_webhook_url": (400, "The webhook URL must be https, on a public host, with no user name or password."),
+    "scope_limited": (403, "this sign-in can drive phones, not manage the account; use the dashboard or an API key"),
 }
 # What a send answers for an iPhone in each state other than `ready`. A setup
 # answers the first and the last of them too. Reading answers only the last: a
@@ -124,6 +139,15 @@ PAUSE_AFTER = 5          # failed sends in a row
 IMESSAGE_LIMITS = {"new_contacts_per_day": 25, "new_contacts_per_hour": 10, "sends_per_day": 1000,
                    "sends_per_recipient_per_minute": 30}
 EMAIL = re.compile(r"[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+")
+# Who an iPhone's messages come from, as its status says: its number with an eSIM line, else its Apple Account.
+APPLE_ID = {"kind": "apple_id", "number": None,
+            "detail": "Messages come from the email address of the Apple Account on this iPhone."}
+ESIM = {"kind": "number", "number": "+15555550100", "detail": "Messages come from this iPhone's phone number."}
+# What a test event came to, when a test does not say otherwise: delivered, as a receiver that is up answers.
+DELIVERED = {"delivered": True, "http_status": 204, "code": None, "duration_ms": 87}
+# Hosts a webhook may not be on: the API calls public addresses only.
+PRIVATE_HOSTS = re.compile(r"(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|.*\.local|"
+                           r".*\.internal)", re.IGNORECASE)
 
 
 def refusal(code, **fields):
@@ -275,6 +299,13 @@ class FakeCloud:
         self.imessage_drop = 0        # the next N sends or setups are made, and then never answered
         self.imessage_in_flight = None  # "queued" or "sending": how a send asked for again is found, still at it
         self._clock = 1765200090.12   # when the next message is created; each one is ten seconds on
+        self.imessage_launch = True   # False: an API from before the launch: no request or test route, and a
+                                      # status with no `request` or `sender`
+        self.imessage_requests = {}   # device_id -> {requested_at, note}: asked for, and not answered yet
+        self.imessage_sender = {IPHONE: APPLE_ID}   # device_id -> who its messages come from
+        self.webhooks = {}            # device_id -> {"url", "secret"}
+        self.webhook_test = dict(DELIVERED)     # what the next test event comes to
+        self._secrets = 0             # how many signing secrets were made
 
     # --- lifecycle --------------------------------------------------------------
 
@@ -293,6 +324,9 @@ class FakeCloud:
 
             def do_DELETE(self):
                 fake.handle(self, "DELETE")
+
+            def do_PUT(self):
+                fake.handle(self, "PUT")
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         # A short poll, because `stop` waits one out and every test stops a server.
@@ -704,7 +738,7 @@ class FakeCloud:
     # --- iMessage ---------------------------------------------------------------
 
     def imessage_route(self, method, path, parts, user, h):
-        body = self._body(h) if method == "POST" else None
+        body = self._body(h) if method in ("POST", "PUT") else None
         query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(h.path).query, keep_blank_values=True))
         with self.lock:
             self.imessage_calls.append((method, path, {k.lower(): v for k, v in h.headers.items()}, body, query))
@@ -713,9 +747,24 @@ class FakeCloud:
             raise _Reply(*scripted)
         if not self.imessage_live:
             raise _Reply(404, {"error": f"no route {method} {path}"})
+        launched = self.imessage_launch
+        if not launched and (parts[4:] in (["request"], ["webhook", "test"])):
+            raise _Reply(404, {"error": "not found"})
+        # The account's routes refuse a sign-in that may only drive phones before anything else is looked at.
+        if user.get("limited") and ((parts[4:] == [] and method == "PUT")
+                                    or (parts[4:] == ["webhook", "test"] and method == "POST")):
+            raise _Reply(*refusal("scope_limited"))
         device = parts[2]
         if device not in self.imessage_state:
             raise _Reply(404, {"error": "No such assigned iPhone"})
+        if parts[4:] == [] and method == "GET":
+            return 200, self.imessage_status(device, whole=not user.get("limited")), None
+        if parts[4:] == [] and method == "PUT":
+            return self.imessage_settings(device, body)
+        if parts[4:] == ["request"] and method == "POST":
+            return self.imessage_request(device, body)
+        if parts[4:] == ["webhook", "test"] and method == "POST":
+            return self.imessage_webhook_test(device)
         if parts[4:] == ["messages"] and method == "POST":
             return self.imessage_send(user, device, body, h.headers.get("Idempotency-Key"))
         if parts[4:] == ["messages"] and method == "GET":
@@ -737,17 +786,95 @@ class FakeCloud:
                 self.busy_times -= 1
                 raise _Reply(409, {"error": "the phone is busy with another operation", "retry_after_seconds": 1})
 
-    def imessage_status(self, device):
-        """The status object, as a setup answers with it."""
+    def imessage_status(self, device, *, whole=True):
+        """The status object, as `GET` answers it and a setup, a request and a change of settings answer with it.
+        `whole` is False for a sign-in that may only drive phones: the webhook's path may hold a secret, so it
+        is shown only its host."""
         state, paired = self.imessage_state[device], self.imessage_paired.get(device)
-        return {"device_id": device, "enabled": state != "not_enabled", "state": state,
-                "detail": IMESSAGE_REFUSALS[IMESSAGE_STATES[state]][1] if state != "ready" else None,
-                "paused": {"at": self._clock, "reason": "failures"} if state == "paused" else None,
-                "setup": {"paired": paired is not None, "paired_at": paired, "last_heartbeat_at": None,
-                          "last_inbound_at": None, "last_sent_at": None},
-                "webhook": {"url": None, "secret_set": False}, "limits": dict(IMESSAGE_LIMITS),
-                "usage": {"sends_today": 0, "new_contacts_today": 0, "new_contacts_this_hour": 0},
-                "retention_days": 30}
+        hook = self.webhooks.get(device) or {}
+        url = hook.get("url")
+        if url and not whole:
+            url = f"https://{urllib.parse.urlsplit(url).hostname}/…"
+        asked = self.imessage_requests.get(device) if state == "not_enabled" else None
+        detail = IMESSAGE_REFUSALS[IMESSAGE_STATES[state]][1] if state != "ready" else None
+        status = {"device_id": device, "enabled": state != "not_enabled", "state": state,
+                  "detail": "iMessage was requested for this phone." if asked else detail,
+                  "paused": {"at": self._clock, "reason": "failures"} if state == "paused" else None,
+                  "setup": {"paired": paired is not None, "paired_at": paired, "last_heartbeat_at": None,
+                            "last_inbound_at": None, "last_sent_at": None},
+                  "webhook": {"url": url, "secret_set": bool(hook.get("secret"))}, "limits": dict(IMESSAGE_LIMITS),
+                  "usage": {"sends_today": 0, "new_contacts_today": 0, "new_contacts_this_hour": 0},
+                  "retention_days": 30}
+        if self.imessage_launch:
+            status["request"] = dict(asked) if asked else None
+            status["sender"] = dict(self.imessage_sender.get(device) or APPLE_ID)
+        return status
+
+    def imessage_settings(self, device, body):
+        """`PUT`: the webhook, its signing secret, and the rest of the phone's settings. Unless iMessage is
+        switched on for the phone, only removing a webhook is taken. A signing secret is made with the first
+        address and with each rotation, and is in this one answer and no other."""
+        if not body or set(body) - {"webhook_url", "rotate_webhook_secret", "retention_days", "paused"}:
+            raise _Reply(*refusal("bad_request"))
+        if self.imessage_launch and self.imessage_state[device] == "not_enabled" and body != {"webhook_url": None}:
+            raise _Reply(*refusal("imessage_not_enabled"))
+        hook = dict(self.webhooks.get(device) or {})
+        made = None
+        if "webhook_url" in body:
+            url = body["webhook_url"]
+            if url is None:
+                hook = {}
+            else:
+                split = urllib.parse.urlsplit(url) if isinstance(url, str) else None
+                if (split is None or split.scheme != "https" or not split.hostname or len(url) > 2000
+                        or split.username or split.fragment or any(not 33 <= ord(c) <= 126 for c in url)
+                        or PRIVATE_HOSTS.fullmatch(split.hostname)):
+                    raise _Reply(*refusal("bad_webhook_url"))
+                hook["url"] = url
+                if not hook.get("secret"):
+                    made = hook["secret"] = self._new_secret()
+        if body.get("rotate_webhook_secret") is True:
+            if not hook.get("url"):
+                raise _Reply(400, {"error": "set webhook_url before rotating its secret", "code": "bad_request"})
+            made = hook["secret"] = self._new_secret()
+        self.webhooks[device] = hook
+        status = self.imessage_status(device)
+        if made:
+            status["webhook"]["secret"] = made
+        return 200, status, None
+
+    def _new_secret(self):
+        self._secrets += 1
+        return f"whsec_test_{self._secrets:04d}abcdefghijklmnopqrstuv"
+
+    def imessage_request(self, device, body):
+        """Ask Phone Harness to switch iMessage on: 202 for a new request, 200 for one already waiting."""
+        if set(body) - {"note"}:
+            raise _Reply(*refusal("bad_request"))
+        note = body.get("note")
+        if note is not None and (not isinstance(note, str) or len(note) > 500):
+            raise _Reply(*refusal("bad_request"))
+        state = self.imessage_state[device]
+        if state == "unavailable":
+            raise _Reply(*refusal("imessage_unavailable"))
+        if state != "not_enabled":
+            raise _Reply(*refusal("imessage_already_enabled"))
+        if device in self.imessage_requests:
+            return 200, self.imessage_status(device), None
+        self.imessage_requests[device] = {"requested_at": self._clock, "note": note or None}
+        return 202, self.imessage_status(device), None
+
+    def imessage_webhook_test(self, device):
+        """One signed test event to the phone's webhook, one attempt: what it came to, and the event."""
+        if self.imessage_state[device] == "not_enabled":
+            raise _Reply(*refusal("imessage_not_enabled"))
+        if not (self.webhooks.get(device) or {}).get("url"):
+            raise _Reply(*refusal("no_webhook"))
+        event = {"id": "evt_test0001", "type": "webhook.test", "created_at": self._clock, "device_id": device,
+                 "test": True, "message": {"id": "msg_test", "direction": "inbound", "from": "+15555550100",
+                                           "text": "Phone Harness test event. Your code is 123456.",
+                                           "characters": 47, "own": False, "received_at": self._clock}}
+        return 200, {**self.webhook_test, "event": event}, None
 
     def imessage_setup(self, user, device):
         """The phone runs its setup shortcut, which pairs it with the service.
@@ -780,14 +907,19 @@ class FakeCloud:
                 self.imessage_drop -= 1
                 raise _Dropped()
             return 200, self.as_it_stands(message, self.imessage_in_flight), None
-        if set(body) - {"to", "text", "wait_seconds"}:
+        if set(body) - {"to", "text", "wait", "wait_seconds"}:
             raise _Reply(*refusal("bad_request"))
-        to, text, wait = recipient(body.get("to")), body.get("text"), body.get("wait_seconds", 8)
+        to, text = recipient(body.get("to")), body.get("text")
         if to is None:
             raise _Reply(*refusal("bad_recipient"))
         if not isinstance(text, str) or not 1 <= len(text) <= 4000:
             raise _Reply(*refusal("bad_text"))
-        if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not 0 <= wait <= 30:
+        # `wait` is "sent" (the default) or "delivered"; the older `wait_seconds` is 0 to answer at once, or a wait
+        # for delivery of up to that many seconds. Not both.
+        wait, seconds = body.get("wait", "sent"), body.get("wait_seconds")
+        if ("wait" in body and "wait_seconds" in body) or wait not in ("sent", "delivered") or (
+                "wait_seconds" in body and (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
+                                            or not 0 <= seconds <= 30)):
             raise _Reply(*refusal("bad_wait"))
         state = self.imessage_state[device]
         if state != "ready":
@@ -805,8 +937,22 @@ class FakeCloud:
         if self.imessage_drop:
             self.imessage_drop -= 1
             raise _Dropped()
-        # Nobody waited: the answer is from before the phone picked the message up.
-        return 200, self.as_it_stands(message, None if wait else "queued"), None
+        if seconds == 0:
+            # Nobody waited: the answer is from before the phone picked the message up.
+            return 200, self.as_it_stands(message, "queued"), None
+        if wait == "delivered" or seconds:
+            return 200, message, None
+        return 200, self.at_hand_off(message), None
+
+    @staticmethod
+    def at_hand_off(message):
+        """A message as it stands when the phone has handed it to Messages: `sent`, when how it went (a delivery,
+        or Messages showing Not Delivered) is only known after that. The history has it as it went."""
+        if message["status"] == "delivered" or (message["status"] == "failed"
+                                                and message["reason"] in ("not_imessage", "not_delivered")):
+            return {**message, "status": "sent", "reason": None, "delivered_at": None,
+                    "sent_at": message["sent_at"] or round(message["created_at"] + 1.18, 2)}
+        return message
 
     @staticmethod
     def as_it_stands(message, status):
