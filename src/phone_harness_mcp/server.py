@@ -21,6 +21,7 @@ from mcp.types import TextContent, ToolAnnotations
 from . import __version__, screenshots
 from .auth import bearer_of
 from .cloud import Cloud, StaticToken
+from .channel import INSTRUCTIONS as CHANNEL_INSTRUCTIONS
 from .imessages import SAFE_DEFAULT
 from .imessages import register as register_imessages
 from .phone import (DEFAULT_MINUTES, NO_AVAILABLE_PHONE, PhoneError, Phones, Unsupported, describe, minutes_left,
@@ -343,15 +344,19 @@ def _elements_text(boxes: list[dict], bounds: dict | None) -> str:
 
 
 def build_server(*, cloud_for, allow_files: bool, auth=None, token_verifier=None,
-                 reservations: bool = True) -> MCPServer:
+                 reservations: bool = True, channel: bool = False) -> MCPServer:
     """`cloud_for(ctx)` yields the signed-in `Cloud` for one tool call.
     `allow_files` adds the tool that writes to this machine's disk: stdio only.
     `reservations=False` exposes only phone operations (no reservation tools,
     and of the iMessage tools only the four that read and ask for iMessage),
     with neutral account availability copy in instructions, tool
-    descriptions, results and errors."""
+    descriptions, results and errors. `channel` adds what the model is told
+    about the events of `--channel` (see channel.py) to the instructions."""
+    instructions = INSTRUCTIONS if reservations else DRIVE_ONLY_INSTRUCTIONS
+    if channel:
+        instructions += "\n\n" + CHANNEL_INSTRUCTIONS
     server = MCPServer(name="phone-harness", title="Phone Harness", version=__version__,
-                       instructions=INSTRUCTIONS if reservations else DRIVE_ONLY_INSTRUCTIONS,
+                       instructions=instructions,
                        website_url="https://phone-harness.com",
                        auth=auth, token_verifier=token_verifier)
 

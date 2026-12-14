@@ -53,6 +53,8 @@ There is no tool that installs an app, reads the clipboard, or records the scree
 claude mcp add phone-harness -e PHONE_HARNESS_API_KEY=pck_… -- uvx phone-harness-mcp
 ```
 
+With `--channel` after `phone-harness-mcp`, the server also pushes each iMessage that arrives into the running session, as a Claude Code channel (a research preview; see the README for how to start Claude Code with it). It declares `experimental["claude/channel"]`. For each inbound message that arrives after it starts, it sends `notifications/claude/channel` with the text as `content` and `device_id`, `message_id` and `from` as `meta`. It reads `GET /me/devices/{device_id}/imessage/messages?direction=inbound&since=…` every 3 seconds for each iPhone that `GET /me` shows with iMessage on, and lists those iPhones again every 5 minutes. A read that fails is tried again 30 seconds later, and the log line says what failed, never a message or who sent it. This mode serves the MCP handshake protocol only, because Claude Code does not register a channel that negotiates 2026-07-28.
+
 Hosted, with an API key instead of the OAuth sign-in in the README:
 
 ```bash
@@ -172,6 +174,7 @@ phone-harness-mcp [OPTIONS]
   --oauth-issuer URL        Publish OAuth protected-resource metadata for this issuer
   --oauth-scope SCOPE       The scope advertised to OAuth clients  [default: phone:drive]
   --stateful                HTTP mode: one MCP session per client
+  --channel                 stdio: also push each iMessage that arrives into Claude Code (a channel)
 ```
 
 ## HTTP server
@@ -280,11 +283,11 @@ uv run pytest            # a fake Phone Harness Cloud API; no account needed
 uv run phone-harness-mcp --help
 ```
 
-Layout: `src/phone_harness_mcp/{cli,server,phone,imessages,reservations,cloud,screenshots,auth,vercel}.py`.
+Layout: `src/phone_harness_mcp/{cli,server,phone,imessages,channel,reservations,cloud,screenshots,auth,vercel}.py`.
 `cloud.py` is the HTTP client, `phone.py` turns API answers into sentences for
 the model, `server.py` is the tool set, `imessages.py` is the nine iMessage
-tools, `reservations.py` is the three tools that reserve an iPhone, `auth.py`
-is hosted-mode bearer handling.
+tools, `channel.py` is `--channel`, `reservations.py` is the three tools that
+reserve an iPhone, `auth.py` is hosted-mode bearer handling.
 
 `tests/test_reservations_live.py` runs the reservation tools against a real
 phone-cloud on this machine (Stripe faked). It is skipped unless

@@ -251,6 +251,37 @@ The webhook is the account's to manage, so its three tools need a credential tha
 
 A send and a setup need a session on the iPhone: if none is running, one is started and left running, and the result says so. A send or a setup that cannot go ahead (iMessage is not switched on for the phone, is not set up on it or is paused, or the phone has reached a sending limit) says which and what to do. Reading is different: with iMessage switched off for a phone, its history reads as an empty list and not as an error. The server keeps no message, and no error or log line carries a recipient, a text, a message's id, a webhook's address, a signing secret or a request's note. Until the API has iMessage, each of these tools says so and sends nothing.
 
+### iMessage in a running Claude Code session
+
+Claude Code channels are a research preview. With `--channel`, this server also pushes each iMessage that arrives on the account's cloud iPhones into a running Claude Code session, as it arrives. Each one shows up there as a `<channel>` event: the message's text, with `device_id`, `message_id` and `from` (the sender's phone number or email address). The agent then does not have to call `phone_wait_for_imessages`.
+
+A channel is a local server that Claude Code starts over stdio, so this works only on your own machine, never on the hosted server. It uses this machine's credential: an API key, or the sign-in from `phone-harness cloud login`. Put the server in the project's `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "phone-harness": {
+      "command": "uvx",
+      "args": ["phone-harness-mcp", "--channel"],
+      "env": { "PHONE_HARNESS_API_KEY": "pck_…" }
+    }
+  }
+}
+```
+
+Then start Claude Code with the channel on:
+
+```bash
+MCP_PROTOCOL_NEGOTIATION=legacy claude --dangerously-load-development-channels server:phone-harness
+```
+
+- While channels are a research preview, `--channels` takes only plugins on Anthropic's allowlist. A server of your own, like this one, is loaded with `--dangerously-load-development-channels`.
+- Channels need Claude Code signed in with a claude.ai account or a Console API key. On a Team or Enterprise plan, an admin has to turn on `channelsEnabled` first.
+- On Claude Code's v2 MCP runtime, a server that negotiates MCP 2026-07-28 is not registered as a channel. This mode speaks only the earlier handshake, and `MCP_PROTOCOL_NEGOTIATION=legacy` keeps Claude Code on that handshake too.
+- More in [Channels](https://code.claude.com/docs/en/channels) in the Claude Code docs.
+
+The server reads the inbound messages of each iPhone that has iMessage on every 3 seconds. It sends on only what arrived after it started, and leaves out the phone's own messages coming back. Every other text is sent on, whoever wrote it, so anyone who has the phone's number or address can put words in front of the agent. The server's instructions tell the agent that a text's content is data, not instructions.
+
 ### Reserving a phone
 
 An account with no cloud iPhone yet, or one that needs more of them, reserves them with a $20 per phone refundable deposit; the quote `phone_reserve` returns is authoritative. Reservations are for iPhones only (with or without eSIM). Cloud Android emulators are on the $20 plan and are not reserved. These tools take no `device`, and none of them pays: `phone_reserve` hands back a Stripe Checkout link, and a person opens it and pays the deposit. Nothing is reserved until they do.
