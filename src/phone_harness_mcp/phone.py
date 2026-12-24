@@ -12,6 +12,7 @@ Errors are translated here, once, into sentences a model can act on.
 from __future__ import annotations
 
 import base64
+import math
 import time
 
 import anyio
@@ -181,8 +182,11 @@ class Phones:
                 return self.cloud.request("POST", f"/sessions/{sid}/op", {"op": op, "kw": kw},
                                           timeout=SLOW_OPS.get(op, OP_WAIT))["result"]
             except CloudError as e:
-                if e.status == 409 and e.retry_after is not None and time.monotonic() < deadline:
-                    time.sleep(min(max(e.retry_after, 0.2), 2))
+                # An invalid delay is not a busy signal: preserve the API
+                # error instead of retrying or passing NaN to sleep().
+                delay = e.retry_after if e.status == 409 else None
+                if delay is not None and math.isfinite(delay) and delay >= 0 and time.monotonic() < deadline:
+                    time.sleep(min(max(delay, 0.2), 2))
                     continue
                 if e.status == 503 and not retried_outage:
                     retried_outage = True        # the phone's input service is restarting; once more
