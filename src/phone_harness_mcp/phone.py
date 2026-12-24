@@ -142,7 +142,8 @@ class Phones:
         live = self._call("GET", "/sessions")
         if isinstance(live, dict):
             live = live.get("sessions") or []
-        return [s for s in live if isinstance(s, dict) and s.get("id")]
+        # The API can keep a failed session after cleanup. A closing session still holds the phone.
+        return [s for s in live if isinstance(s, dict) and s.get("id") and s.get("state") != "error"]
 
     # --- sessions -------------------------------------------------------------
 

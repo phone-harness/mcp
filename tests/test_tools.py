@@ -3,7 +3,8 @@ import re
 
 import pytest
 
-from fake_api import BOUNDS, CAPTURE_SIZE
+from fake_api import BOUNDS, CAPTURE_SIZE, IPHONE
+from phone_harness_mcp import phone
 from support import connected, start, stdio_server, text_of
 
 pytestmark = pytest.mark.anyio
@@ -79,6 +80,33 @@ async def test_list_then_start_then_list(api):
 
         after = text_of(await s.call_tool("phone_list_available_devices", {}))
         assert f"{sid}: Android emulator (android/emulator), ready, screen 390x844" in after
+
+
+async def test_failed_start_is_not_listed_as_running(api, monkeypatch):
+    def fail(session):
+        session.update(state="error", error="Phone startup failed.")
+
+    monkeypatch.setattr(phone, "READY_POLL", 0)
+    monkeypatch.setattr(api, "tick", fail)
+    async with connected(stdio_server(api)) as s:
+        result = await s.call_tool("phone_start_device", {"device_id": IPHONE})
+        assert result.is_error and "Phone startup failed." in text_of(result)
+        text = text_of(await s.call_tool("phone_list_available_devices", {}))
+    assert api.sessions["s_0001"]["state"] == "error"
+    assert "No phone is running" in text and "s_0001" not in text
+    assert f"device_id={IPHONE}" in text
+
+
+@pytest.mark.parametrize("state", ["starting", "provisioning", "ready", "closing"])
+async def test_list_keeps_other_sessions_when_one_failed(api, state):
+    failed = api.running()
+    api.sessions[failed]["state"] = "error"
+    other = api.running("android")
+    api.sessions[other]["state"] = state
+    async with connected(stdio_server(api)) as s:
+        text = text_of(await s.call_tool("phone_list_available_devices", {}))
+    assert failed not in text
+    assert f"{other}: Android emulator (android/emulator), {state}" in text
 
 
 async def test_start_names_the_iphone(api):
