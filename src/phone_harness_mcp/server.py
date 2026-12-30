@@ -29,7 +29,7 @@ from .reservations import register as register_reservations
 
 _INTRO = """Drive a Phone Harness Cloud phone: a real iPhone or an Android emulator, reached over HTTPS."""
 
-_START = """Start with phone_list_available_devices. If a phone is running, pass its id as `device` to every other tool. If none is, phone_start_device starts one. """
+_START = """Start with phone_list_available_devices. If a phone is running, pass its id as `device` to control its screen and apps. If none is, phone_start_device starts one. """
 
 _PRICES = """Cloud Android is pay as you go at 5 cents per minute; a cloud iPhone is a flat monthly subscription ($80/mo, $100/mo with eSIM, or 20% off billed annually at $64/mo, $80/mo with eSIM) and is not billed by the minute. """
 
@@ -37,7 +37,7 @@ _STOP = """Call phone_stop_device when the task is done."""
 
 _READING = """To find something to tap, prefer phone_list_elements_on_screen (visible text with tap-ready centers) over a screenshot; take a screenshot to understand layout, or when there is no text. Coordinates are screen pixels; the screenshot tool says how to convert from the image it returns. After a tap or typing, read the screen again rather than assuming it worked."""
 
-_IPHONE = """A cloud iPhone that has been left alone can be asleep (a black screenshot), on its lock screen or showing the StandBy clock. Taps, typing and app launches then do nothing or are refused. phone_wake brings it back. These phones are set up with no passcode, so never ask the user for one. phone_open_url opens an https link in an iPhone's browser whole, with no typing: use it for a long link or a sign-in link. phone_set_orientation turns an iPhone to portrait or to either landscape; the screen size and every coordinate change with it, so read the screen again afterwards."""
+_IPHONE = """A cloud iPhone that has been left alone can be asleep (a black screenshot), on its lock screen or showing the StandBy clock. Taps, typing and app launches then do nothing or are refused. phone_wake brings it back. These phones are set up with no passcode, so never ask the user for one. phone_open_url opens an https link in an iPhone's browser whole, with no typing: use it for a long link or a sign-in link. phone_set_orientation turns an iPhone to portrait or to either landscape; the screen size and every coordinate change with it, so read the screen again afterwards. phone_get_stealth_mode and phone_set_stealth_mode use the iPhone's device_id from phone_list_available_devices, even with no session running."""
 
 _IMESSAGE = """A cloud iPhone can send and read iMessages through the API, with no tapping or typing on its screen. Phone Harness switches iMessage on per phone, on request, free of charge: phone_get_imessage_status shows where a phone stands, and phone_request_imessage asks for it when the user wants it. Then phone_set_up_imessage is run on the phone once (a send says when either is still to do). Recipients see messages come from the phone's number when it has an eSIM line, and otherwise from the email address of its Apple Account. phone_send_imessage sends plain text to one phone number or email address and returns once the phone has handed it to Messages, with status `sent`: that is not a failure and never a reason to send it again, and its delivery shows later, as `delivered`, in the phone's messages. Its wait_for_delivery waits for that, for up to 30 seconds, and is only for when the user needs to know before going on. After `unknown`, the message must not be sent again blindly. phone_list_imessages reads the phone's messages, which is how to see a reply or a one-time code, and phone_wait_for_imessages waits for one: it returns as soon as an inbound message newer than `since`, the newest created_at seen, arrives, or after up to 50 seconds with none, and is called again with the `since` each result gives to keep waiting. A one-time code arrives, because it has digits, but a reply with no space, Latin vowel or digit in its text (a lone "k", an emoji, a picture, or text in Chinese, Japanese or Thai, which are written without spaces) never arrives, so one missing reply does not mean that nobody answered. This is iMessage only: do not count on an SMS arriving. """ + SAFE_DEFAULT + """ phone_set_imessage_webhook has each message that arrives posted to the user's own server, signed with a secret that is shown only once; phone_rotate_imessage_webhook_secret replaces the secret, and phone_test_imessage_webhook sends a test event. These three need a credential that may manage the account, an API key or the Phone Harness CLI's sign-in: a sign-in that may only drive phones (the hosted server's own) is refused, and the error says where webhooks are managed. The iMessage tools do not take a running phone's id: their `device` is the iPhone's device_id from phone_list_available_devices (an id like iph-0a1b2c3d4e). A send or a setup starts a session on the iPhone if none is running, and says so. It also takes the phone's screen for a few seconds, so do not use other tools on that iPhone until it returns."""
 
@@ -45,7 +45,7 @@ _RESERVING = """An account that has no cloud iPhone yet, or needs more of them, 
 
 # ChatGPT operates the account's available phones and gives no acquisition path.
 _ACCOUNT_PHONES = "This server drives phones already available on the signed-in account. If none is available, say: " + NO_AVAILABLE_PHONE
-_DRIVE_START = """Start with phone_list_available_devices. If a phone is running, pass its id as `device` to every other tool. If no phone is running and the account has a phone available, phone_start_device starts it. """
+_DRIVE_START = """Start with phone_list_available_devices. If a phone is running, pass its id as `device` to control its screen and apps. If no phone is running and the account has a phone available, phone_start_device starts it. """
 
 _DRIVE_START_DESCRIPTION = """Start a phone available on the signed-in account and wait until it is ready; returns its device id. With nothing named, the account's default available phone starts. `platform` and `kind` go together (android/emulator or ios/device). `device_id` is an id from phone_list_available_devices. `minutes` (default 30) is how long the session runs. Stop it with phone_stop_device when done."""
 _DRIVE_STOP_DESCRIPTION = "End a running phone session. Anything not saved on the phone is lost."
@@ -70,8 +70,7 @@ DRIVE_ONLY_INSTRUCTIONS = "\n\n".join([_INTRO, _DRIVE_START + _STOP, _READING, _
 READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False)
 SCREEN = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=True)
 TOUCH = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True)
-# Waking a phone that is awake, or turning one the way it already is, changes
-# nothing: both are safe to repeat.
+# Waking an awake phone, repeating a turn or setting the same mode changes nothing.
 REPEATABLE = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True,
                              open_world_hint=False)
 
@@ -129,6 +128,8 @@ LOCK_NOTES = {"off": ("Portrait Orientation Lock was on, so it was turned off fi
                       "back to portrait."),
               "on": "Portrait Orientation Lock, which a turn had switched off, is on again."}
 VIA_SETTINGS = "That went through Settings and left the phone on its Home Screen"
+
+SESSION_MODES = ("normal", "stealth")
 
 URL_MAX = 4096          # the limit the phone's host keeps; a signed storage link is under half of it
 
@@ -276,6 +277,38 @@ def _point(value) -> int:
     return int(round(float(value)))
 
 
+def _stealth_text(report: dict, *, setting: bool = False) -> str:
+    """The saved choice can already be right while the running session is still in the old mode."""
+    if (not isinstance(report, dict)
+            or report.get("mode") not in SESSION_MODES or report.get("next_mode") not in SESSION_MODES
+            or report.get("active_mode", "") not in (*SESSION_MODES, None)
+            or not isinstance(report.get("pending"), bool) or not isinstance(report.get("stealth_allowed"), bool)):
+        raise PhoneError("Phone Harness Cloud returned incomplete Stealth settings. Check phone_get_stealth_mode.")
+    active, next_mode = report["active_mode"], report["next_mode"]
+    if not setting:
+        session = f"Active session: {active}." if active else "No active session."
+        pending = "change pending" if report["pending"] else "no change pending"
+        access = "allowed" if report["stealth_allowed"] else "not enabled"
+        return (f"Mode: {report['mode']}. {session} Next session: {next_mode} ({pending}). "
+                f"Stealth access: {access}.")
+
+    applied = report.get("applied")
+    if applied == "live" and active:
+        text = f"Switched the active session to {active} mode."
+    elif applied == "next_session":
+        text = f"Saved {next_mode} mode for the next session."
+    elif applied == "unchanged":
+        when = " for the next session" if report["pending"] else ""
+        text = f"Already set to {next_mode} mode{when}."
+    else:
+        raise PhoneError("Could not confirm the mode change. Check phone_get_stealth_mode.")
+    if report["pending"] and active:
+        text += f" The active session is still in {active} mode."
+    if next_mode == "normal":
+        text += " Stealth access is unchanged."
+    return text
+
+
 def _devices_text(live: list[dict], me: dict, *, show_billing: bool = True) -> str:
     catalog = me.get("available") or []
     if not show_billing and not live and not catalog:
@@ -295,6 +328,14 @@ def _devices_text(live: list[dict], me: dict, *, show_billing: bool = True) -> s
                 bits.append(f"device_id={entry['id']}")
             if entry.get("state"):
                 bits.append(str(entry["state"]))
+            if entry.get("platform") == "ios":
+                mode = entry.get("session_mode")
+                if mode not in SESSION_MODES and isinstance(entry.get("stealth"), bool):
+                    mode = "stealth" if entry["stealth"] else "normal"
+                if mode in SESSION_MODES:
+                    bits.append(f"mode={mode}")
+                if isinstance(entry.get("stealth_allowed"), bool):
+                    bits.append("stealth_allowed=true" if entry["stealth_allowed"] else "stealth_allowed=false")
             if entry.get("temporary"):
                 bits.append("temporary, billed per minute" if show_billing else "temporary")
             lines.append(f"- {entry.get('label') or 'phone'}: " + ", ".join(bits))
@@ -362,7 +403,7 @@ def build_server(*, cloud_for, allow_files: bool, auth=None, token_verifier=None
 
     @server.tool(name="phone_list_available_devices", title="List phones", annotations=READ_ONLY)
     async def list_available_devices(ctx: Context) -> str:
-        """List the phones running on this account, whose ids the other tools take as `device`, and the phones the account can start."""
+        """List running sessions and the phones this account can start. Use the session id to control the screen and apps. The iPhone entry gives its device_id for Stealth mode and iMessage, and its mode when available."""
         ph = phones(ctx)
         live = await _thread(ph.running)
         me = await _thread(ph.me)
@@ -405,7 +446,7 @@ def build_server(*, cloud_for, allow_files: bool, auth=None, token_verifier=None
         left = minutes_left(session)
         ends = f" It ends in {left} min unless phone_stop_device is called first." if left is not None else ""
         return (f"Started {session.get('device') or 'the phone'} as device {sid}.{size}{ends} "
-                f"Pass device=\"{sid}\" to the other tools.")
+                f"Pass device=\"{sid}\" to control the screen and apps.")
 
     @server.tool(name="phone_stop_device", title="Stop a phone",
                  description=None if reservations else _DRIVE_STOP_DESCRIPTION,
@@ -416,6 +457,17 @@ def build_server(*, cloud_for, allow_files: bool, auth=None, token_verifier=None
         result = await _thread(phones(ctx).stop, device)
         pending = " Cleanup is still finishing." if result.get("cleanup_pending") else ""
         return f"Stopped device {device}.{pending}"
+
+    @server.tool(name="phone_get_stealth_mode", title="Check Stealth mode", annotations=READ_ONLY)
+    async def get_stealth_mode(ctx: Context, device: str) -> str:
+        """Check a cloud iPhone's Stealth access, mode, active session and any change pending for the next session. Use the iPhone's device_id from phone_list_available_devices as `device`. No running session is needed."""
+        return _stealth_text(await _thread(phones(ctx).get_stealth_mode, device))
+
+    @server.tool(name="phone_set_stealth_mode", title="Set Stealth mode", annotations=REPEATABLE)
+    async def set_stealth_mode(ctx: Context, device: str, enabled: bool) -> str:
+        """Set a cloud iPhone to Stealth mode with enabled=true or Normal mode with enabled=false. Switching to Normal keeps Stealth access. Use the iPhone's device_id from phone_list_available_devices as `device`. The result says whether the change took effect live, was saved for the next session or was already set."""
+        report = await _thread(phones(ctx).set_stealth_mode, device, enabled)
+        return _stealth_text(report, setting=True)
 
     # --- the screen -------------------------------------------------------------
 

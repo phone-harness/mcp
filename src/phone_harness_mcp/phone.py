@@ -1,17 +1,18 @@
 """Sessions and ops: the API's vocabulary, in the words the tools use.
 
-A "device" to the tools is a session id at the API. Every op goes to
+Screen and app tools take a session id as `device`. Every op goes to
 `POST /sessions/{id}/op`, and the API's own executor runs it on whichever
 phone the session holds, an Android emulator or a real iPhone, so this module
 knows nothing about either. What a phone cannot do comes back as `Unsupported`.
-(The iMessage tools are the exception: they name an iPhone, not a session.
-See imessages.py.)
+Stealth mode and iMessage name the iPhone itself by device_id, even when
+no session is running.
 
 Errors are translated here, once, into sentences a model can act on.
 """
 from __future__ import annotations
 
 import base64
+import re
 import time
 
 import anyio
@@ -73,6 +74,23 @@ class Locked(PhoneError):
 
 
 NO_AVAILABLE_PHONE = "No phone is available on your account."
+
+# Loose on purpose: enough to be safe in a URL path. The API decides what exists.
+DEVICE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+WHICH_DEVICE = ("`device` has to be an iPhone's device_id from phone_list_available_devices (an id like "
+                "iph-0a1b2c3d4e), not a running phone's id.")
+STEALTH_ERRORS = {
+    403: "Stealth access is not enabled for this iPhone.",
+    404: f"Could not find this iPhone's Stealth setting. {WHICH_DEVICE}",
+}
+
+
+def iphone_id(device: str) -> str:
+    """The id as it goes into a path. One that could not be an id is refused here, and is not repeated."""
+    name = device.strip()
+    if not DEVICE_ID.fullmatch(name):
+        raise PhoneError(WHICH_DEVICE)
+    return name
 
 
 def _drive_only_error(e: CloudError, sid: str | None) -> PhoneError:
@@ -137,6 +155,13 @@ class Phones:
 
     def me(self) -> dict:
         return self._call("GET", "/me")
+
+    def get_stealth_mode(self, device: str) -> dict:
+        return self._call("GET", f"/me/devices/{iphone_id(device)}/stealth", errors=STEALTH_ERRORS)
+
+    def set_stealth_mode(self, device: str, enabled: bool) -> dict:
+        body = {"mode": "stealth" if enabled else "normal"}
+        return self._call("PUT", f"/me/devices/{iphone_id(device)}/stealth", body, errors=STEALTH_ERRORS)
 
     def running(self) -> list[dict]:
         live = self._call("GET", "/sessions")
@@ -223,10 +248,12 @@ class Phones:
 
     # --- errors ---------------------------------------------------------------
 
-    def _call(self, method, path, body=None, sid=None):
+    def _call(self, method, path, body=None, sid=None, *, errors: dict[int, str] | None = None):
         try:
             return self.cloud.request(method, path, body)
         except CloudError as e:
+            if errors and e.status in errors:
+                raise PhoneError(errors[e.status]) from None
             raise self._translate(e, sid, allow_commerce=self.allow_commerce) from None
         except (NotSignedIn, Unreachable) as e:
             raise self._connection_error(e) from None

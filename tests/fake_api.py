@@ -281,6 +281,10 @@ class FakeCloud:
         self._server = None
         self._thread = None
         self.me_patch = None          # merged over GET /me; None drops a key
+        self.stealth_allowed = True
+        self.session_mode = "normal"  # the mode saved for the account's iPhone
+        self.switch_live = True       # False: a running session keeps its mode
+        self.stealth_bodies = []      # each PUT, in order
         self.reservations = {}        # reservation_id -> reservation, in the order made
         self.reservation_keys = {}    # (uid, Idempotency-Key) -> (body, reservation_id)
         self.reservation_calls = []   # (method, path, headers with lowercase names, body)
@@ -438,6 +442,8 @@ class FakeCloud:
             return self.create(user, self._body(h))
         if parts[0] == "reservations":
             return self.reservation_route(method, path, parts, user, h)
+        if parts[:2] == ["me", "devices"] and parts[3:] == ["stealth"] and method in ("GET", "PUT"):
+            return self.stealth_route(method, parts[2], user, h)
         if parts[:2] == ["me", "devices"] and len(parts) >= 4 and parts[3] == "imessage":
             return self.imessage_route(method, path, parts, user, h)
         if len(parts) >= 2 and parts[0] == "sessions":
@@ -466,7 +472,8 @@ class FakeCloud:
                     {"platform": "android", "kind": "emulator", "label": "Saved phone", "id": "prof-1", "state": "stored"},
                     {"platform": "android", "kind": "emulator", "label": "Android emulator", "temporary": True},
                     {"platform": "ios", "kind": "device", "label": "My iPhone", "id": IPHONE,
-                     "state": "available"},
+                     "state": "available", "stealth_allowed": self.stealth_allowed,
+                     "session_mode": self.session_mode, "stealth": self.session_mode == "stealth"},
                 ]}
         for key, value in (self.me_patch or {}).items():
             if value is None:
@@ -754,6 +761,45 @@ class FakeCloud:
         return 200, {**self.shown(row), "refunded_cents": refunded}, None
 
 
+    def session_on(self, user, device):
+        """This account's ready session on the iPhone, if any. A session started
+        with no `device_id` is on the account's own iPhone."""
+        return next((s for s in self.sessions.values()
+                     if s["uid"] == user["uid"] and s["platform"] == "ios" and s["state"] == "ready"
+                     and (s["created"].get("device_id") or IPHONE) == device), None)
+
+    # --- Stealth mode -----------------------------------------------------------
+
+    def stealth_route(self, method, device, user, h):
+        if device != IPHONE:
+            raise _Reply(404, {"error": "No such assigned iPhone"})
+        session = self.session_on(user, device)
+        active = session.get("session_mode", self.session_mode) if session else None
+        result = {"device_id": device, "stealth_allowed": self.stealth_allowed,
+                  "session_id": session["id"] if session else None}
+        if method == "PUT":
+            body = self._body(h)
+            self.stealth_bodies.append(body)
+            if not self.stealth_allowed:
+                raise _Reply(403, {"error": "Forbidden"})
+            mode = body.get("mode")
+            if mode not in ("normal", "stealth"):
+                raise _Reply(400, {"error": "invalid mode"})
+            changed = mode != self.session_mode
+            applied = "unchanged"
+            if changed:
+                self.session_mode = mode
+                applied = "next_session"
+                if session:
+                    if self.switch_live:
+                        active = mode
+                        applied = "live"
+                    session["session_mode"] = active
+            result.update(applied=applied, changed=changed, message="Mode request processed.")
+        result.update(mode=self.session_mode, next_mode=self.session_mode, active_mode=active,
+                      pending=active is not None and active != self.session_mode)
+        return 200, result, None
+
     # --- iMessage ---------------------------------------------------------------
 
     def imessage_route(self, method, path, parts, user, h):
@@ -791,12 +837,6 @@ class FakeCloud:
         if parts[4:] == ["setup"] and method == "POST":
             return self.imessage_setup(user, device)
         raise _Reply(404, {"error": "not found"})
-
-    def session_on(self, user, device):
-        """Is one of this account's sessions running on that iPhone? A session
-        started with no `device_id` is on the account's own iPhone."""
-        return any(s["uid"] == user["uid"] and s["platform"] == "ios" and s["state"] == "ready"
-                   and (s["created"].get("device_id") or IPHONE) == device for s in self.sessions.values())
 
     def busy(self):
         """A phone in the middle of another operation refuses the next one, and says when to come back."""
