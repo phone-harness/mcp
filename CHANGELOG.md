@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `phone_list_available_devices` shows each iPhone's mode and Stealth access
+  when available. `phone_get_stealth_mode` reports the active and next session
+  modes. `phone_set_stealth_mode` switches live or saves the choice for the
+  next session. Switching back to Normal keeps Stealth access.
+
 - `phone_wait_for_imessages` waits for iMessages to arrive on a cloud iPhone.
   The wait happens on Phone Harness Cloud: a read with `wait` is held until an
   inbound message newer than `since` arrives, for up to 30 seconds, and the

@@ -62,7 +62,7 @@ from mcp.server.mcpserver import Context
 from mcp.types import ToolAnnotations
 
 from .cloud import Cloud, CloudError, NotSignedIn, Unreachable
-from .phone import BUSY_WAIT, DEFAULT_MINUTES, PhoneError, Phones, minutes_left, start_and_wait
+from .phone import BUSY_WAIT, DEFAULT_MINUTES, WHICH_DEVICE, PhoneError, Phones, iphone_id, minutes_left, start_and_wait
 
 MAX_TEXT = 4000              # the API's limit for one message, in characters
 MAX_WAIT = 30                # the longest the API holds a send that waits for delivery, in seconds
@@ -94,8 +94,6 @@ DRIVING = (STATUS, REQUEST, READ, WAIT)
 # Routes that came after the rest, when iMessage was opened to every customer by request. An API from before
 # them answers 404 for the route, which is not the same as an iPhone it does not know: see Messages._refusal.
 NEWER = (REQUEST, TEST)
-# Loose on purpose: enough to be safe in a URL path. The API decides what exists.
-DEVICE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 # What is repeated of an answer from the API: a message's id, in a result, and
 # a status, a reason, a state, an error code or the name of a limit, each one
 # lowercase word. Anything else found in such a place is not repeated.
@@ -125,8 +123,6 @@ _unheld: dict[str, float] = {}
 # The threads held reads run on, one pool for each event loop: see `_on_its_own`.
 _HOLDERS: RunVar[anyio.CapacityLimiter] = RunVar("phone_harness_mcp_held_reads")
 
-WHICH_DEVICE = ("`device` has to be an iPhone's device_id from phone_list_available_devices (an id like "
-                "iph-0a1b2c3d4e), not a running phone's id.")
 NO_IPHONE = f"No iPhone with that id on this account. {WHICH_DEVICE}"
 NOT_LIVE = "This Phone Harness Cloud API does not have iMessage yet, so messages cannot be sent or read through it."
 NOT_SENT = "Nothing was sent."
@@ -383,14 +379,6 @@ def _word(value) -> str | None:
     """One of the API's words. A message's id has the shape of one and is never
     taken for one: a code or a limit is named in errors, which are logged."""
     return value if isinstance(value, str) and WORD.fullmatch(value) and not MESSAGE_ID.fullmatch(value) else None
-
-
-def _device(device: str) -> str:
-    """The id as it goes into a path. One that could not be an id is refused here, and is not repeated."""
-    name = device.strip()
-    if not DEVICE_ID.fullmatch(name):
-        raise PhoneError(WHICH_DEVICE)
-    return name
 
 
 def _stamp(ts) -> str | None:
@@ -1413,7 +1401,7 @@ def register(server, cloud_for, *, drive_only: bool = False) -> None:
         async def send_imessage(ctx: Context, device: str, to: str, text: str,
                                 wait_for_delivery: bool = False) -> str:
             """Send one iMessage from a cloud iPhone: `text` (plain, 1 to 4,000 characters) to one recipient, `to`, a phone number like +14155550123 or an email address. No attachments or group chats. Messages decides how it goes: from a phone with an eSIM line, a message to someone who is not on iMessage goes as a text message (SMS or RCS) instead, and an SMS stays `sent`. Recipients see it come from the phone's number when the phone has an eSIM line, and otherwise from the email address of its Apple Account. `device` is the iPhone's device_id from phone_list_available_devices (an id like iph-0a1b2c3d4e), not a running phone's id. It returns once the phone has handed the message to Messages, in about 5 seconds, with the status the API reported. `sent` means the phone handed it to Messages: that is not a failure, and never a reason to send it again. Delivery shows later in phone_list_imessages as `delivered`, usually within about 10 seconds, and a message can stay `sent` even when it arrived. Pass wait_for_delivery=true only when the user needs to know before going on: the send then waits until the message is delivered or has failed, for up to 30 seconds, and only `delivered` means Messages showed Delivered under it. `failed` comes with the reason; after `unknown`, do not send it again blindly. A send takes the phone's screen for a few seconds: do not use other phone tools on that iPhone until it returns. If no session is running on the iPhone, this starts one, says so, and leaves it running: stop it with phone_stop_device. Every call sends a new message, so never call it again to check on one: phone_list_imessages shows what went. Phone Harness has to switch iMessage on for a phone (phone_request_imessage asks it to), and phone_set_up_imessage has to be run on it once: the error says when either is still to do. Send a message only when the user has asked for it."""
-            device = _device(device)
+            device = iphone_id(device)
             to = to.strip()
             if not to:
                 raise PhoneError("to is required: one phone number (like +14155550123) or one email address.")
@@ -1440,7 +1428,7 @@ def register(server, cloud_for, *, drive_only: bool = False) -> None:
     async def list_imessages(ctx: Context, device: str, limit: int = DEFAULT_LIMIT,
                              direction: Literal["inbound", "outbound"] | None = None,
                              since: float | None = None, cursor: str | None = None) -> str:
-        device = _device(device)
+        device = iphone_id(device)
         if not 1 <= limit <= MAX_LIMIT:
             raise PhoneError(f"limit must be between 1 and {MAX_LIMIT}.")
         if since is not None and _stamp(since) is None:
@@ -1455,7 +1443,7 @@ def register(server, cloud_for, *, drive_only: bool = False) -> None:
                  annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=True))
     async def wait_for_imessages(ctx: Context, device: str, since: float | None = None,
                                  timeout_seconds: float = DEFAULT_WAIT_FOR) -> str:
-        device = _device(device)
+        device = iphone_id(device)
         if since is not None and _stamp(since) is None:
             raise PhoneError("since is a Unix time in seconds, like the created_at a result gives.")
         if math.isnan(timeout_seconds) or timeout_seconds < 0:
@@ -1477,7 +1465,7 @@ def register(server, cloud_for, *, drive_only: bool = False) -> None:
                                                  open_world_hint=False))
         async def set_up_imessage(ctx: Context, device: str) -> str:
             """Set up iMessage on a cloud iPhone: has the phone run PH Setup, a shortcut Phone Harness puts on it, which pairs the phone with Phone Harness Cloud so that it can send and receive through the API. Call it when phone_send_imessage says the phone is not set up yet; once is enough, and running it again is harmless. `device` is the iPhone's device_id from phone_list_available_devices, as for phone_send_imessage. It takes the phone's screen for about five seconds (up to about half a minute when the phone does not answer) and leaves it on the Home Screen: do not use other phone tools on that iPhone until it returns. For as long as it runs, it waits for somebody to answer a question iOS may ask on the phone's screen (Allow, or Always Allow where that is offered); Phone Harness answers these when it prepares a phone, so one should not normally come up. If no session is running on the iPhone, this starts one, says so, and leaves it running: stop it with phone_stop_device. Phone Harness has to switch iMessage on for the phone first (phone_request_imessage asks it to). When the phone does not finish, the error gives Phone Harness Cloud's own sentence about why."""
-            device = _device(device)
+            device = iphone_id(device)
             cloud = cloud_for(ctx)
 
             async def attempt() -> str:
@@ -1488,7 +1476,7 @@ def register(server, cloud_for, *, drive_only: bool = False) -> None:
     @server.tool(name=STATUS, title="iMessage status", description=STATUS_DESCRIPTION[drive_only],
                  annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False))
     async def get_imessage_status(ctx: Context, device: str) -> str:
-        device = _device(device)
+        device = iphone_id(device)
         return described(await _thread(messages(ctx).status, device), drive_only=drive_only)
 
     # A request that is waiting is answered as it stands, and not made twice.
@@ -1496,7 +1484,7 @@ def register(server, cloud_for, *, drive_only: bool = False) -> None:
                  annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True,
                                              open_world_hint=False))
     async def request_imessage(ctx: Context, device: str, note: str | None = None) -> str:
-        device = _device(device)
+        device = iphone_id(device)
         note = note.strip() if isinstance(note, str) else None
         if note and len(note) > MAX_NOTE:
             raise PhoneError(f"note is {len(note):,} characters; a note is at most {MAX_NOTE}.")
@@ -1511,7 +1499,7 @@ def register(server, cloud_for, *, drive_only: bool = False) -> None:
                                                  open_world_hint=True))
         async def set_imessage_webhook(ctx: Context, device: str, url: str | None) -> str:
             """Set where Phone Harness Cloud posts each iMessage that arrives on a cloud iPhone: `url` is one https:// address on the public internet, at most 2,000 characters. Each message is posted there as a signed `message.received` event, which the receiver checks with the webhook's signing secret. Setting the first webhook makes that secret, and the result shows it this once: it is never shown again, so hand it to the user at once. Changing the address keeps the secret. An empty or null `url` removes the webhook, and its secret with it. iMessage has to be switched on for the phone, except to remove a webhook. It needs a credential that may manage the account, such as an API key: a sign-in that may only drive phones (the hosted server's) is refused, and the error says where webhooks are managed. `device` is the iPhone's device_id from phone_list_available_devices (an id like iph-0a1b2c3d4e), not a running phone's id. Set, change or remove a webhook only when the user asks."""
-            device = _device(device)
+            device = iphone_id(device)
             link = _webhook_url(url)
             status = await _thread(messages(ctx).change, WEBHOOK, device, {"webhook_url": link})
             return webhook_set(status, link)
@@ -1522,7 +1510,7 @@ def register(server, cloud_for, *, drive_only: bool = False) -> None:
                                                  open_world_hint=False))
         async def rotate_imessage_webhook_secret(ctx: Context, device: str) -> str:
             """Make a new signing secret for a cloud iPhone's iMessage webhook, in place of the old one, and show it this once: it is never shown again, so hand it to the user at once. Every event is signed with it from then on, so the receiver has to be given it or it will refuse events (each is tried again for about a day). Use it when the secret was lost or may have leaked. The phone needs a webhook, and iMessage switched on. It needs a credential that may manage the account, such as an API key: a sign-in that may only drive phones (the hosted server's) is refused, and the error says where webhooks are managed. `device` is the iPhone's device_id from phone_list_available_devices (an id like iph-0a1b2c3d4e), not a running phone's id. Rotate only when the user asks."""
-            device = _device(device)
+            device = iphone_id(device)
             return rotated(await _thread(messages(ctx).change, ROTATE, device, {"rotate_webhook_secret": True}))
 
         @server.tool(name=TEST, title="Test the iMessage webhook",
@@ -1530,7 +1518,7 @@ def register(server, cloud_for, *, drive_only: bool = False) -> None:
                                                  open_world_hint=True))
         async def test_imessage_webhook(ctx: Context, device: str) -> str:
             """Send one signed test event to a cloud iPhone's iMessage webhook now, and say what the receiver did with it: delivered or not, the HTTP status it answered, the reason when it was not delivered, and how long the attempt took. The event has type `webhook.test` and "test": true, and holds a made-up inbound message with a one-time code in it; it is signed and sent exactly like a real event, once, and not tried again. The phone needs a webhook, and iMessage switched on. It needs a credential that may manage the account, such as an API key: a sign-in that may only drive phones (the hosted server's) is refused, and the error says where webhooks are managed. `device` is the iPhone's device_id from phone_list_available_devices (an id like iph-0a1b2c3d4e), not a running phone's id."""
-            device = _device(device)
+            device = iphone_id(device)
             return tested(await _thread(messages(ctx).test, device))
 
     for name in DRIVING if drive_only else (SEND, READ, SETUP, STATUS, REQUEST, WEBHOOK, ROTATE, TEST, WAIT):
